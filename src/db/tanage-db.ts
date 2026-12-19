@@ -6,10 +6,10 @@ import type {
   AcademicDeadlineRecord,
   AccountRole,
   CourseScheduleRecord,
+  DailySnapshotRecord,
   DailyVitalsRecord,
   DomainTableRecordMap,
   EntityTableName,
-  ExpenseRecord,
   FlashcardRecord,
   GradeSimPresetRecord,
   MediaAttachmentRecord,
@@ -31,6 +31,7 @@ import type {
   TutoringClassRecord,
   TutoringSessionRecord,
   ValidatedEntityRecord,
+  WeeklyReportRecord,
 } from "../../shared/contracts";
 
 /* ============================================================================
@@ -42,10 +43,10 @@ export { DOMAIN_TABLE_NAMES };
 export type {
   AcademicDeadlineRecord,
   CourseScheduleRecord,
+  DailySnapshotRecord,
   DailyVitalsRecord,
   DomainTableRecordMap,
   EntityTableName,
-  ExpenseRecord,
   FlashcardRecord,
   GradeSimPresetRecord,
   MediaAttachmentRecord,
@@ -66,6 +67,7 @@ export type {
   TimeBlockRecord,
   TutoringClassRecord,
   TutoringSessionRecord,
+  WeeklyReportRecord,
 };
 
 export type AnyDomainRecord = ValidatedEntityRecord;
@@ -89,6 +91,9 @@ export const APP_META_KEYS = {
   ACTIVE_PUSH_REGISTRATION_META: "activePushRegistrationMeta",
   TUTORING_FUTURE_PRUNED_V1: "tutoringFuturePrunedV1",
   TUTORING_LAST_MATERIALIZED_WEEK: "tutoringLastMaterializedWeek",
+  TIMEBLOCK_LAST_MATERIALIZED_WEEK: "timeBlockLastMaterializedWeek",
+  WEEKLY_ROLLOVER_DISMISSED_WEEK: "weeklyRolloverDismissedWeek",
+  LAST_SEALED_DATE_KEY: "lastSealedDateKey",
 } as const;
 
 export interface ActivePushRegistrationMeta {
@@ -115,7 +120,6 @@ export const PARENT_MODULE_BY_ENTITY_TABLE: Readonly<
   tutoringSessions: "tutoring_session",
   courses: "academic_course",
   deadlines: "academic_deadline",
-  expenses: "routine_expense",
   snippets: "codelab_snippet",
 };
 
@@ -126,7 +130,6 @@ export const ENTITY_TABLE_BY_PARENT_MODULE: Readonly<
   tutoring_session: "tutoringSessions",
   academic_course: "courses",
   academic_deadline: "deadlines",
-  routine_expense: "expenses",
   codelab_snippet: "snippets",
 };
 
@@ -297,9 +300,31 @@ const V3_STORES_SCHEMA = {
   pendingBlobs: "attachmentId, uploadState, nextRetryAt, createdAt",
 } as const;
 
+const V4_STORES_SCHEMA = {
+  timeBlocks: "id, [dateKey+order], dateKey, updatedAt",
+  expenses: null,
+  dailyVitals: "id, dateKey, updatedAt",
+  courses: "id, dayOfWeek, updatedAt",
+  deadlines: "id, [status+dueDate], courseId, updatedAt",
+  gradeSimPresets: "id, courseId, updatedAt",
+  flashcards: "id, [category+nextReviewAt], reviewBox, updatedAt",
+  snippets: "id, [techTag+updatedAt], updatedAt",
+  skillTracks: "id, category, updatedAt",
+  readingLinks: "id, updatedAt",
+  tutoringClasses: "id, updatedAt",
+  tutoringSessions: "id, [classId+dateKey], [dateKey+status], status, updatedAt",
+  mediaAttachments: "id, [parentModule+parentEntityId], status, updatedAt",
+  dailySnapshots: "id, dateKey, weekKey, updatedAt",
+  weeklyReports: "id, weekKey, updatedAt",
+  syncOutbox:
+    "++seq, opId, [entityTable+entityId+status], [status+seq], clientTimestamp",
+  undoJournal: "undoId, expiresAt, createdAt",
+  appMeta: "key",
+  pendingBlobs: "attachmentId, uploadState, nextRetryAt, createdAt",
+} as const;
+
 export class TanageDB extends Dexie {
   timeBlocks!: EntityTable<TimeBlockRecord, "id">;
-  expenses!: EntityTable<ExpenseRecord, "id">;
   dailyVitals!: EntityTable<DailyVitalsRecord, "id">;
   courses!: EntityTable<CourseScheduleRecord, "id">;
   deadlines!: EntityTable<AcademicDeadlineRecord, "id">;
@@ -311,6 +336,8 @@ export class TanageDB extends Dexie {
   tutoringClasses!: EntityTable<TutoringClassRecord, "id">;
   tutoringSessions!: EntityTable<TutoringSessionRecord, "id">;
   mediaAttachments!: EntityTable<MediaAttachmentRecord, "id">;
+  dailySnapshots!: EntityTable<DailySnapshotRecord, "id">;
+  weeklyReports!: EntityTable<WeeklyReportRecord, "id">;
 
   syncOutbox!: EntityTable<SyncOutboxItem, "seq">;
   undoJournal!: EntityTable<UndoJournalEntry, "undoId">;
@@ -392,6 +419,7 @@ export class TanageDB extends Dexie {
       });
 
     this.version(3).stores(V3_STORES_SCHEMA);
+    this.version(4).stores(V4_STORES_SCHEMA);
   }
 }
 

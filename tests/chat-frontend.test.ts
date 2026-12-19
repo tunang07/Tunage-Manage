@@ -58,16 +58,6 @@ const SAMPLE_CONTEXT: Pick<
 };
 
 const SAMPLE_DEDUPE_REF: DedupeReferenceData = {
-  expenses: [
-    {
-      id: "exp_1",
-      dateKey: "2026-12-19",
-      amount: 45_000,
-      category: "Cà phê",
-      note: "Cà phê sáng",
-      deletedAt: null,
-    },
-  ],
   timeBlocks: [
     {
       id: "tb_1",
@@ -104,7 +94,7 @@ describe("4. Frontend TA-Bot: Unsaved Close Guard, Auto-Uncheck Duplicate Cards,
     // Run 0ms Offline Fast-Path to populate unsaved proposal cards
     const { nextState: withDrafts, draftsCreated } = applyOfflineFastPathTurn(
       initial,
-      "ăn trưa 35k",
+      "21:00 60p luyện DSA hôm nay",
       SAMPLE_CONTEXT,
       SAMPLE_DEDUPE_REF,
     );
@@ -147,21 +137,23 @@ describe("4. Frontend TA-Bot: Unsaved Close Guard, Auto-Uncheck Duplicate Cards,
 
   it("cross-checks duplicates against DB records, flags 'Nghi trùng' and automatically unchecks suspected duplicates", () => {
     const proposals: ChatProposedAction[] = [
-      // Duplicate of exp_1 (45k coffee today)
+      // Duplicate of tb_1 (Ôn giải tích 20:00 today)
       {
-        type: "log_expense",
-        amount: 45_000,
-        category: "coffee",
-        note: "Cà phê sáng",
+        type: "create_time_block",
+        title: "Ôn giải tích",
         dateKey: "2026-12-19",
+        startTimeHm: "20:00",
+        durationMin: 90,
+        category: "study",
       },
-      // Unique expense (35k lunch today)
+      // Unique time block
       {
-        type: "log_expense",
-        amount: 35_000,
-        category: "food",
-        note: "Cơm tấm trưa",
+        type: "create_time_block",
+        title: "Chạy bộ công viên",
         dateKey: "2026-12-19",
+        startTimeHm: "17:00",
+        durationMin: 45,
+        category: "life",
       },
       // Duplicate of ses_1 (cls_minh 2026-12-20 18:00)
       {
@@ -192,12 +184,10 @@ describe("4. Frontend TA-Bot: Unsaved Close Guard, Auto-Uncheck Duplicate Cards,
     assert.equal(drafts[2]?.selected, false);
   });
 
-  it("runs Offline Fast-Path in 0ms without network for expenses, time blocks, tutoring sessions & code snippets", () => {
+  it("runs Offline Fast-Path in 0ms without network for time blocks, tutoring sessions & deadlines", () => {
     const t0 = performance.now();
     const parsed = parseOfflineFastPath(
       [
-        "cà phê highland 45k",
-        "ăn trưa bún bò 40.000đ hôm qua",
         "19:30 90p ôn tập hệ điều hành ngày mai",
         "dạy bù Minh 18:00 90p online ngày mai",
       ].join("\n"),
@@ -206,44 +196,30 @@ describe("4. Frontend TA-Bot: Unsaved Close Guard, Auto-Uncheck Duplicate Cards,
     const elapsedMs = performance.now() - t0;
 
     assert.ok(elapsedMs < 50, `Expected near-0ms local parse, took ${elapsedMs}ms`);
-    assert.equal(parsed.length, 4);
+    assert.equal(parsed.length, 2);
 
-    assert.equal(parsed[0]?.type, "log_expense");
-    if (parsed[0]?.type === "log_expense") {
-      assert.equal(parsed[0].amount, 45_000);
-      assert.equal(parsed[0].category, "coffee");
-      assert.equal(parsed[0].dateKey, "2026-12-19");
+    assert.equal(parsed[0]?.type, "create_time_block");
+    if (parsed[0]?.type === "create_time_block") {
+      assert.equal(parsed[0].dateKey, "2026-12-20");
+      assert.equal(parsed[0].startTimeHm, "19:30");
+      assert.equal(parsed[0].durationMin, 90);
     }
 
-    assert.equal(parsed[1]?.type, "log_expense");
-    if (parsed[1]?.type === "log_expense") {
-      assert.equal(parsed[1].amount, 40_000);
-      assert.equal(parsed[1].category, "food");
-      assert.equal(parsed[1].dateKey, "2026-12-18");
-    }
-
-    assert.equal(parsed[2]?.type, "create_time_block");
-    if (parsed[2]?.type === "create_time_block") {
-      assert.equal(parsed[2].dateKey, "2026-12-20");
-      assert.equal(parsed[2].startTimeHm, "19:30");
-      assert.equal(parsed[2].durationMin, 90);
-    }
-
-    assert.equal(parsed[3]?.type, "schedule_tutoring_session");
-    if (parsed[3]?.type === "schedule_tutoring_session") {
-      assert.equal(parsed[3].classId, "cls_minh");
-      assert.equal(parsed[3].mode, "Online");
-      assert.equal(parsed[3].status, "makeup_pending");
+    assert.equal(parsed[1]?.type, "schedule_tutoring_session");
+    if (parsed[1]?.type === "schedule_tutoring_session") {
+      assert.equal(parsed[1].classId, "cls_minh");
+      assert.equal(parsed[1].mode, "Online");
+      assert.equal(parsed[1].status, "makeup_pending");
     }
 
     // Minimal image context helper check
     assert.equal(shouldUseMinimalImageContext("", true), true);
-    assert.equal(shouldUseMinimalImageContext("Lưu hóa đơn này", true), true);
+    assert.equal(shouldUseMinimalImageContext("Nhập TKB này", true), true);
     assert.equal(
-      shouldUseMinimalImageContext("Phân tích chi tiêu tháng này so với hóa đơn?", true),
+      shouldUseMinimalImageContext("Phân tích lịch trùng tuần này so với ảnh?", true),
       false,
     );
-    assert.equal(shouldUseMinimalImageContext("Lưu hóa đơn", false), false);
+    assert.equal(shouldUseMinimalImageContext("Nhập TKB", false), false);
   });
 
   it("commits selected proposals via 1-tap Save and triggers Undo callback reverting the committed batch", async () => {
@@ -255,11 +231,12 @@ describe("4. Frontend TA-Bot: Unsaved Close Guard, Auto-Uncheck Duplicate Cards,
 
     const actionsToSave: ChatProposedAction[] = [
       {
-        type: "log_expense",
-        amount: 35_000,
-        category: "food",
-        note: "Bánh mì sáng",
+        type: "create_time_block",
+        title: "Chạy bộ",
         dateKey: "2026-12-19",
+        startTimeHm: "17:00",
+        durationMin: 45,
+        category: "life",
       },
       {
         type: "create_time_block",
@@ -278,7 +255,7 @@ describe("4. Frontend TA-Bot: Unsaved Close Guard, Auto-Uncheck Duplicate Cards,
           committedCount: items.length,
           skippedCount: 0,
           undoId: "undo_batch_001",
-          affectedTables: ["expenses", "timeBlocks"],
+          affectedTables: ["timeBlocks"],
           summaryLabel: `Đã lưu ${items.length} đề xuất từ TA-Bot`,
         };
       },
@@ -313,30 +290,15 @@ describe("4. Frontend TA-Bot: Unsaved Close Guard, Auto-Uncheck Duplicate Cards,
       currentMonthKey: "2026-12",
       nowDate,
       timeBlocks: [],
-      expenses: [
-        {
-          id: "e1",
-          dateKey: "2026-12-19",
-          monthKey: "2026-12",
-          amount: 180_000,
-          category: "Ăn uống",
-          note: "Ăn nhóm",
-          createdAt: nowDate.getTime(),
-          updatedAt: nowDate.getTime(),
-          syncStatus: "pending",
-          deletedAt: null,
-        },
-      ],
       vitalsToday: {
         id: "2026-12-19",
         dateKey: "2026-12-19",
-        waterMl: 1200,
+        waterMl: 600, // < 1000ml at 17:30 -> triggers health hydration reminder
+        caffeineMg: 0,
         sleepHours: 7,
         workoutDone: false,
         focusMinutes: 45,
         streakDays: 5,
-        dailyBudget: 200_000, // 180k / 200k = 90% >= 85%!
-        monthlyBudget: 3_000_000,
         updatedAt: nowDate.getTime(),
         syncStatus: "synced",
         deletedAt: null,
@@ -421,7 +383,7 @@ describe("4. Frontend TA-Bot: Unsaved Close Guard, Auto-Uncheck Duplicate Cards,
     assert.ok(cards.some((c) => c.category === "tutoring_upcoming"));
     assert.ok(cards.some((c) => c.category === "tutoring_tuition"));
     assert.ok(cards.some((c) => c.category === "academics_urgent"));
-    assert.ok(cards.some((c) => c.category === "budget_data_safety"));
+    assert.ok(cards.some((c) => c.category === "health_data_safety"));
 
     // Privacy mode masking
     const masked = maskSensitiveChatText(

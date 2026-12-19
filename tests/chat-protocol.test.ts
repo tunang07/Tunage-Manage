@@ -40,7 +40,6 @@ function createSampleContext(): ChatSsotContext {
       },
     ],
     timeBlockCategoriesAllowlist: ["study", "code", "tutoring", "life"],
-    expenseCategoriesAllowlist: ["food", "coffee", "transport", "study", "living"],
     snippetTechTagsAllowlist: [
       "TypeScript",
       "React/PWA",
@@ -69,9 +68,6 @@ function createSampleContext(): ChatSsotContext {
           completed: false,
         },
       ],
-      todayExpenseTotal: 85_000,
-      monthExpenseTotal: 1_200_000,
-      recentExpenses20: [],
     },
     tutoring: {
       sessions14d: [
@@ -117,7 +113,7 @@ describe("2. ChatProtocol: Anti-Injection Prompt, 3-Layer JSON Extraction, Dynam
 
     // Layer 3: Balanced `{ ... }` scanner with nested braces & escaped quotes inside strings
     const trickyProse =
-      'Lời mở đầu không phải JSON...\n{"reply":"Code mẫu: \\"{ a: { b: 1 } }\\" đã sẵn sàng!","mood":"happy","proposedActions":[{"type":"log_expense","amount":45000,"category":"coffee","note":"Cà phê \\"Highland\\"","dateKey":"2026-12-19"}]} phần đuôi dư thừa.';
+      'Lời mở đầu không phải JSON...\n{"reply":"Code mẫu: \\"{ a: { b: 1 } }\\" đã sẵn sàng!","mood":"happy","proposedActions":[{"type":"create_time_block","title":"Ôn \\"DSA\\"","dateKey":"2026-12-19","startTimeHm":"19:00","durationMin":60,"category":"code"}]} phần đuôi dư thừa.';
     const layer3 = extractJsonObjectFromText(trickyProse);
     assert.ok(layer3);
     assert.match(String(layer3.reply), /\{ a: \{ b: 1 \} \}/);
@@ -185,21 +181,23 @@ describe("2. ChatProtocol: Anti-Injection Prompt, 3-Layer JSON Extraction, Dynam
       mood: null,
       followUpChips: null,
       proposedActions: [
-        // Valid expense
+        // Valid time block
         {
-          type: "log_expense",
-          amount: 55_000,
-          category: "Cà phê",
-          note: "Cà phê sáng",
+          type: "create_time_block",
+          title: "Ôn giải thuật",
           dateKey: "2026-12-19",
+          startTimeHm: "19:30",
+          durationMin: 90,
+          category: "code",
         },
-        // Invalid expense (negative amount) -> dropped
+        // Invalid time block (missing startTimeHm) -> dropped
         {
-          type: "log_expense",
-          amount: -10_000,
-          category: "food",
-          note: "Lỗi âm",
+          type: "create_time_block",
+          title: "Lỗi giờ",
           dateKey: "2026-12-19",
+          startTimeHm: "99:99",
+          durationMin: 60,
+          category: "study",
         },
         // Invalid reschedule (source === destination) -> dropped
         {
@@ -227,20 +225,20 @@ describe("2. ChatProtocol: Anti-Injection Prompt, 3-Layer JSON Extraction, Dynam
     const parsed = parseAndValidateChatOutput(llmWithNulls, ctx);
     assert.ok(parsed.reply.length > 0);
     assert.equal(parsed.proposedActions.length, 2);
-    assert.equal(parsed.proposedActions[0]?.type, "log_expense");
-    if (parsed.proposedActions[0]?.type === "log_expense") {
-      assert.equal(parsed.proposedActions[0].category, "coffee");
+    assert.equal(parsed.proposedActions[0]?.type, "create_time_block");
+    if (parsed.proposedActions[0]?.type === "create_time_block") {
+      assert.equal(parsed.proposedActions[0].category, "code");
     }
     assert.equal(parsed.proposedActions[1]?.type, "reschedule_schedule_item");
 
     // Plain non-JSON response -> graceful fallback (never throws)
     const plainFallback = parseAndValidateChatOutput(
-      "Hôm nay bạn đã chi 85.000đ, vẫn nằm trong hạn mức ngày.",
+      "Hôm nay bạn đã uống 1.500 ml nước và tập trung 90 phút.",
       ctx,
     );
     assert.equal(
       plainFallback.reply,
-      "Hôm nay bạn đã chi 85.000đ, vẫn nằm trong hạn mức ngày.",
+      "Hôm nay bạn đã uống 1.500 ml nước và tập trung 90 phút.",
     );
     assert.deepEqual(plainFallback.proposedActions, []);
   });

@@ -42,7 +42,7 @@ export interface ProactiveBriefingPanelProps {
   readonly forceCollapsed?: boolean;
   readonly privacyMode?: boolean;
   readonly onAskAi: (prompt: string) => void;
-  readonly onOpenSettingsSection: (section: "backup" | "sync") => void;
+  readonly onOpenSettingsSection: (section: "backup") => void;
   readonly onMutated?: () => void;
 }
 
@@ -164,7 +164,7 @@ export function ProactiveBriefingPanel({
         return <Wallet className="h-3.5 w-3.5" aria-hidden="true" />;
       case "academics_urgent":
         return <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />;
-      case "budget_data_safety":
+      case "health_data_safety":
         return <HardDrive className="h-3.5 w-3.5" aria-hidden="true" />;
     }
   };

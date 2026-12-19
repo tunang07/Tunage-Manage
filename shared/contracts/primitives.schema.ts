@@ -49,6 +49,10 @@ export const MonthKeySchema = z
   .string()
   .regex(/^\d{4}-(0[1-9]|1[0-2])$/, "Tháng phải có định dạng YYYY-MM");
 
+export const WeekKeySchema = z
+  .string()
+  .regex(/^\d{4}-W(0[1-9]|[1-4]\d|5[0-3])$/, "Tuần phải có định dạng YYYY-Www");
+
 export const TimeHmSchema = z
   .string()
   .regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Giờ phải có định dạng HH:mm");
@@ -141,13 +145,49 @@ export const TimeBlockCategorySchema = z.enum([
   "life",
 ]);
 
-export const EXPENSE_CATEGORIES = [
-  "Ăn uống",
-  "Cà phê",
-  "Xăng/Xe",
-  "Học tập",
-  "Sinh hoạt",
+export const HYDRATION_DRINK_TYPES = [
+  "water",
+  "tea",
+  "electrolyte",
+  "milk",
+  "coffee",
 ] as const;
+export const HydrationDrinkTypeSchema = z.enum(HYDRATION_DRINK_TYPES);
+
+export const SLEEP_FEELINGS = ["refreshed", "okay", "tired"] as const;
+export const SleepFeelingSchema = z.enum(SLEEP_FEELINGS);
+
+export const SLEEP_LATE_REASONS = [
+  "deadline",
+  "coding",
+  "exam",
+  "social",
+  "insomnia",
+] as const;
+export const SleepLateReasonSchema = z.enum(SLEEP_LATE_REASONS);
+
+export const WORKOUT_ACTIVITY_TYPES = [
+  "gym",
+  "run",
+  "calisthenics",
+  "football",
+  "walk",
+  "badminton",
+  "other",
+] as const;
+export const WorkoutActivityTypeSchema = z.enum(WORKOUT_ACTIVITY_TYPES);
+
+export const WORKOUT_INTENSITIES = ["light", "moderate", "intense"] as const;
+export const WorkoutIntensitySchema = z.enum(WORKOUT_INTENSITIES);
+
+export const FOCUS_CONTEXT_KINDS = [
+  "course",
+  "deadline",
+  "timeBlock",
+  "tutoring",
+  "free",
+] as const;
+export const FocusContextKindSchema = z.enum(FOCUS_CONTEXT_KINDS);
 
 export const PomodoroStatusSchema = z.enum(["idle", "running", "paused"]);
 
@@ -195,7 +235,6 @@ export const SyncRecordMetaSchema = z.object({
 
 export const DOMAIN_TABLE_NAMES = [
   "timeBlocks",
-  "expenses",
   "dailyVitals",
   "courses",
   "deadlines",
@@ -207,6 +246,8 @@ export const DOMAIN_TABLE_NAMES = [
   "tutoringClasses",
   "tutoringSessions",
   "mediaAttachments",
+  "dailySnapshots",
+  "weeklyReports",
 ] as const;
 
 export const EntityTableNameSchema = z.enum(DOMAIN_TABLE_NAMES);
@@ -234,6 +275,13 @@ export type EntityId = z.infer<typeof EntityIdSchema>;
 export type DeviceId = z.infer<typeof DeviceIdSchema>;
 export type DateKey = z.infer<typeof DateKeySchema>;
 export type MonthKey = z.infer<typeof MonthKeySchema>;
+export type WeekKey = z.infer<typeof WeekKeySchema>;
+export type HydrationDrinkType = z.infer<typeof HydrationDrinkTypeSchema>;
+export type SleepFeeling = z.infer<typeof SleepFeelingSchema>;
+export type SleepLateReason = z.infer<typeof SleepLateReasonSchema>;
+export type WorkoutActivityType = z.infer<typeof WorkoutActivityTypeSchema>;
+export type WorkoutIntensity = z.infer<typeof WorkoutIntensitySchema>;
+export type FocusContextKind = z.infer<typeof FocusContextKindSchema>;
 export type TimeHm = z.infer<typeof TimeHmSchema>;
 export type DayOfWeek = z.infer<typeof DayOfWeekSchema>;
 export type FlashcardReviewBox = z.infer<typeof FlashcardReviewBoxSchema>;

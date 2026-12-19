@@ -35,7 +35,6 @@ const VN_UTC_OFFSET_MS = 7 * 60 * 60 * 1000;
 const MS_PER_MINUTE = 60_000;
 const MS_PER_HOUR = 3_600_000;
 const MS_PER_DAY = 86_400_000;
-const DEFAULT_DAILY_BUDGET_VND = 150_000;
 
 /** RFC 8291 safety budget: keep unencrypted UTF-8 JSON strictly < 2,800 bytes */
 export const MAX_DECLARATIVE_PUSH_UTF8_BYTES = 2_800;
@@ -298,42 +297,27 @@ export function computeUserExecutiveDigest(
   const weekEndLabel = formatShortDdMm(weekKeys[6] ?? todayDateKey);
   const weekRangeLabel = `${weekStartLabel} – ${weekEndLabel}`;
 
-  // Expenses (active only)
-  let totalSpentWeek = 0;
-  let spentToday = 0;
-  for (const exp of vault.expenses) {
-    if (exp.deletedAt !== null) continue;
-    if (weekKeySet.has(exp.dateKey)) {
-      totalSpentWeek += exp.amount;
-    }
-    if (exp.dateKey === todayDateKey) {
-      spentToday += exp.amount;
-    }
-  }
-
-  // Daily Vitals: weekly focus minutes + today's daily budget
+  // Daily Vitals: weekly focus minutes, sleep average & workout days
   let focusMinutesWeek = 0;
-  let todayDailyBudget: number | null = null;
-  let latestDailyBudget: number | null = null;
-  let latestVitalsDateKey = "";
+  let sleepSum = 0;
+  let sleepDays = 0;
+  let workoutDaysWeek = 0;
 
   for (const vitals of vault.dailyVitals) {
     if (vitals.deletedAt !== null) continue;
     if (weekKeySet.has(vitals.dateKey)) {
       focusMinutesWeek += vitals.focusMinutes;
-    }
-    if (vitals.dateKey === todayDateKey) {
-      todayDailyBudget = vitals.dailyBudget;
-    }
-    if (vitals.dateKey >= latestVitalsDateKey) {
-      latestVitalsDateKey = vitals.dateKey;
-      latestDailyBudget = vitals.dailyBudget;
+      if (vitals.sleepHours > 0) {
+        sleepSum += vitals.sleepHours;
+        sleepDays += 1;
+      }
+      if (vitals.workoutDone) {
+        workoutDaysWeek += 1;
+      }
     }
   }
-
-  const effectiveDailyBudget =
-    todayDailyBudget ?? latestDailyBudget ?? DEFAULT_DAILY_BUDGET_VND;
-  const budgetRemainingToday = effectiveDailyBudget - spentToday;
+  const avgSleepHoursWeek =
+    sleepDays > 0 ? Math.round((sleepSum / sleepDays) * 10) / 10 : 0;
 
   // Courses nearing absence ceiling (absentCount >= maxAllowedAbsences - 1)
   const atRiskCourses: AtRiskCourseSummary[] = [];
@@ -388,9 +372,9 @@ export function computeUserExecutiveDigest(
   return ServerExecutiveDigestSchema.parse({
     generatedAt: nowMs,
     weekRangeLabel,
-    totalSpentWeek,
-    budgetRemainingToday,
     focusMinutesWeek,
+    avgSleepHoursWeek,
+    workoutDaysWeek,
     atRiskCourses,
     upcomingDeadlines48h,
     pendingTuitionTotal,

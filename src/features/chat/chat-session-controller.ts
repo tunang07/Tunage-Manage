@@ -152,7 +152,7 @@ export function applyOfflineFastPathTurn(
     mood: dupCount > 0 ? "alert" : "happy",
     drafts,
     sourceTag: "⚡ Offline Fast-Path · 0ms",
-    followUpChips: ["Tổng kết chi tiêu hôm nay", "Kiểm tra lịch trùng 7 ngày tới"],
+    followUpChips: ["Đánh giá sức khỏe & giấc ngủ", "Kiểm tra lịch trùng 7 ngày tới"],
   };
 
   return {

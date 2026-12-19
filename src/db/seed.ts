@@ -11,7 +11,6 @@ import type {
   AcademicDeadlineRecord,
   CourseScheduleRecord,
   DailyVitalsRecord,
-  ExpenseRecord,
   FlashcardRecord,
   GradeSimPresetRecord,
   ReadingLinkRecord,
@@ -53,12 +52,9 @@ import type {
 export const LEGACY_V2_STORE_KEY = "tanage:v2:store";
 export const SEEDED_META_KEY = APP_META_KEYS.SEEDED;
 export const SYNC_CURSOR_META_KEY = APP_META_KEYS.LAST_SERVER_CURSOR;
-export const DEFAULT_DAILY_BUDGET = 150_000;
-export const DEFAULT_MONTHLY_BUDGET = 3_500_000;
 
 export interface SeedDataset {
   readonly timeBlocks: readonly TimeBlockRecord[];
-  readonly expenses: readonly ExpenseRecord[];
   readonly dailyVitals: readonly DailyVitalsRecord[];
   readonly courses: readonly CourseScheduleRecord[];
   readonly deadlines: readonly AcademicDeadlineRecord[];
@@ -141,12 +137,14 @@ export function createDefaultDailyVitalsRecord(
     ...createMeta(dateKey, nowMs),
     dateKey,
     waterMl: 0,
-    sleepHours: 7,
+    caffeineMg: 0,
+    drinkLogs: [],
+    sleepHours: 0,
     workoutDone: false,
+    workoutLogs: [],
     focusMinutes: 0,
+    focusSessions: [],
     streakDays: 0,
-    dailyBudget: DEFAULT_DAILY_BUDGET,
-    monthlyBudget: DEFAULT_MONTHLY_BUDGET,
   };
 }
 
@@ -212,27 +210,6 @@ export function normalizeV2RecordToV3(
     });
   });
 
-  const rawExpenses = Array.isArray(rawState.expenses) ? rawState.expenses : [];
-  const expenses: ExpenseRecord[] = [];
-  rawExpenses.forEach((item, idx) => {
-    if (!isPlainRecord(item)) return;
-    const id = asNonEmptyString(item.id, createSafeId("exp"));
-    const dateKey = asValidDateKey(item.dateKey, today);
-    const monthKey =
-      typeof item.monthKey === "string" && /^\d{4}-\d{2}$/.test(item.monthKey)
-        ? item.monthKey
-        : getMonthKeyFromDateKey(dateKey);
-    expenses.push({
-      ...createMeta(id, nowMs),
-      dateKey,
-      monthKey,
-      amount: Math.round(asFiniteNumber(item.amount, 0, 0)),
-      category: asNonEmptyString(item.category, "Sinh hoạt"),
-      note: asString(item.note, "Chi tiêu nhanh"),
-      createdAt: asFiniteNumber(item.createdAt, nowMs - idx * 1000, 0),
-    });
-  });
-
   const dailyVitals: DailyVitalsRecord[] = [];
   const rawVitalsMap = isPlainRecord(rawState.vitalsByDate)
     ? rawState.vitalsByDate
@@ -244,16 +221,14 @@ export function normalizeV2RecordToV3(
       ...createMeta(dateKey, nowMs),
       dateKey,
       waterMl: Math.round(asFiniteNumber(val.waterMl, 1_250, 0, 10_000)),
+      caffeineMg: Math.round(asFiniteNumber(val.caffeineMg, 0, 0, 2_000)),
+      drinkLogs: [],
       sleepHours: asFiniteNumber(val.sleepHours, 7, 0, 24),
       workoutDone: asBoolean(val.workoutDone, false),
+      workoutLogs: [],
       focusMinutes: Math.round(asFiniteNumber(val.focusMinutes, 0, 0)),
+      focusSessions: [],
       streakDays: Math.round(asFiniteNumber(val.streakDays, 0, 0)),
-      dailyBudget: Math.round(
-        asFiniteNumber(val.dailyBudget, DEFAULT_DAILY_BUDGET, 0),
-      ),
-      monthlyBudget: Math.round(
-        asFiniteNumber(val.monthlyBudget, DEFAULT_MONTHLY_BUDGET, 0),
-      ),
     });
   }
   if (!dailyVitals.some((v) => v.dateKey === today)) {
@@ -623,7 +598,6 @@ export function normalizeV2RecordToV3(
   return {
     dataset: {
       timeBlocks,
-      expenses,
       dailyVitals,
       courses,
       deadlines,
@@ -646,7 +620,6 @@ export function normalizeV2RecordToV3(
 export function createFreshSeedDataset(now = new Date()): SeedDataset {
   const today = getTodayDateKeyVN(now);
   const tomorrow = addDaysToDateKey(today, 1);
-  const yesterday = addDaysToDateKey(today, -1);
   const currentMonth = getMonthKeyFromDateKey(today);
   const todayDow = getDayOfWeekFromDateKey(today);
   const nextDow = (((todayDow % 7) + 1) as DayOfWeek);
@@ -702,7 +675,7 @@ export function createFreshSeedDataset(now = new Date()): SeedDataset {
       order: 4,
       startTimeHm: "21:15",
       durationMin: 45,
-      title: "Tổng kết chi tiêu trong ngày & xem lịch ngày mai",
+      title: "Xem lại tiến độ ngày & chuẩn bị lịch ngày mai",
       category: "life",
       completed: false,
     },
@@ -725,45 +698,6 @@ export function createFreshSeedDataset(now = new Date()): SeedDataset {
       title: "Ca dạy Python/Tin học — Gia Hân (Đệ quy & Quy hoạch động)",
       category: "tutoring",
       completed: false,
-    },
-  ];
-
-  const expenses: ExpenseRecord[] = [
-    {
-      ...createMeta("exp-1", nowMs),
-      dateKey: today,
-      monthKey: currentMonth,
-      amount: 35_000,
-      category: "Ăn uống",
-      note: "Cơm tấm sườn trứng cổng sau trường",
-      createdAt: nowMs - 14_400_000,
-    },
-    {
-      ...createMeta("exp-2", nowMs),
-      dateKey: today,
-      monthKey: currentMonth,
-      amount: 25_000,
-      category: "Cà phê",
-      note: "Cà phê sữa đá mang vào thư viện",
-      createdAt: nowMs - 10_800_000,
-    },
-    {
-      ...createMeta("exp-3", nowMs),
-      dateKey: yesterday,
-      monthKey: getMonthKeyFromDateKey(yesterday),
-      amount: 70_000,
-      category: "Xăng/Xe",
-      note: "Đổ xăng đầy bình chạy ca dạy quận 3",
-      createdAt: nowMs - 86_400_000,
-    },
-    {
-      ...createMeta("exp-4", nowMs),
-      dateKey: yesterday,
-      monthKey: getMonthKeyFromDateKey(yesterday),
-      amount: 45_000,
-      category: "Học tập",
-      note: "In đề ôn thi giữa kỳ cho học viên lớp 12",
-      createdAt: nowMs - 82_000_000,
     },
   ];
 
@@ -1177,7 +1111,6 @@ export function createFreshSeedDataset(now = new Date()): SeedDataset {
 
   return {
     timeBlocks,
-    expenses,
     dailyVitals,
     courses,
     deadlines,
@@ -1202,7 +1135,6 @@ function tryReadLegacyV2Store(): Record<string, unknown> | null {
     }
     if (
       !Array.isArray(parsed.timeBlocks) ||
-      !Array.isArray(parsed.expenses) ||
       !Array.isArray(parsed.courses) ||
       !Array.isArray(parsed.deadlines) ||
       !Array.isArray(parsed.tutoringClasses) ||
@@ -1233,7 +1165,6 @@ async function writeDatasetAtomically(
     if (clearInfraTables) {
       await Promise.all([
         db.timeBlocks.clear(),
-        db.expenses.clear(),
         db.dailyVitals.clear(),
         db.courses.clear(),
         db.deadlines.clear(),
@@ -1245,6 +1176,8 @@ async function writeDatasetAtomically(
         db.tutoringClasses.clear(),
         db.tutoringSessions.clear(),
         db.mediaAttachments.clear(),
+        db.dailySnapshots.clear(),
+        db.weeklyReports.clear(),
         db.pendingBlobs.clear(),
         db.syncOutbox.clear(),
         db.undoJournal.clear(),
@@ -1253,7 +1186,6 @@ async function writeDatasetAtomically(
 
     await Promise.all([
       db.timeBlocks.bulkPut([...dataset.timeBlocks]),
-      db.expenses.bulkPut([...dataset.expenses]),
       db.dailyVitals.bulkPut([...dataset.dailyVitals]),
       db.courses.bulkPut([...dataset.courses]),
       db.deadlines.bulkPut([...dataset.deadlines]),
@@ -1371,7 +1303,6 @@ export async function clearVaultToBlankSlate(): Promise<void> {
   const nowMs = nowSynced();
   const emptyDataset: SeedDataset = {
     timeBlocks: [],
-    expenses: [],
     dailyVitals: [],
     courses: [],
     deadlines: [],

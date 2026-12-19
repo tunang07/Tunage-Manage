@@ -57,6 +57,7 @@ import {
 import { useUIShellStore } from "@/stores/ui-shell-store";
 import type {
   CourseScheduleItem,
+  DayOfWeek,
   TimeBlockCategory,
   TimeBlockItem,
   TutoringClassItem,
@@ -208,6 +209,7 @@ export function ScheduleView({
   const [formEndHm, setFormEndHm] = useState("10:30");
   const [formCategory, setFormCategory] = useState<TimeBlockCategory>("life");
   const [formNote, setFormNote] = useState("");
+  const [formRecurrenceDays, setFormRecurrenceDays] = useState<DayOfWeek[]>([]);
 
   // Inspect sheets for Course & Tutoring items from the unified schedule
   const [inspectedCourseId, setInspectedCourseId] = useState<string | null>(
@@ -237,6 +239,7 @@ export function ScheduleView({
     setFormEndHm("10:30");
     setFormCategory("life");
     setFormNote("");
+    setFormRecurrenceDays([]);
     setBlockSheetOpen(true);
   };
 
@@ -250,6 +253,7 @@ export function ScheduleView({
     );
     setFormCategory(block.category);
     setFormNote(block.note ?? "");
+    setFormRecurrenceDays([...(block.recurrenceDays ?? [])]);
     setBlockSheetOpen(true);
   };
 
@@ -363,13 +367,20 @@ export function ScheduleView({
         const endHm = formatMinutesToHm(
           parseHmToMinutes(block.startTimeHm) + block.durationMin,
         );
+        const repeatTag =
+          block.recurrenceDays && block.recurrenceDays.length > 0
+            ? "Lặp hàng tuần"
+            : block.recurringTemplateId
+              ? "Định kỳ"
+              : "";
+        const sub = [repeatTag, block.note ?? ""].filter(Boolean).join(" · ");
         list.push({
           kind: "timeBlock",
           id: `tb-${block.id}`,
           startTimeHm: block.startTimeHm,
           endTimeHm: endHm,
           title: block.title,
-          subtitle: block.note ?? "",
+          subtitle: sub,
           badge: CATEGORY_LABELS[block.category],
           accentBarClass: "bg-accent-lime",
           badgeClass:
@@ -447,6 +458,7 @@ export function ScheduleView({
           title,
           category: formCategory,
           note: formNote,
+          recurrenceDays: formRecurrenceDays,
         },
       });
       haptics.success();
@@ -459,6 +471,7 @@ export function ScheduleView({
         title,
         category: formCategory,
         note: formNote,
+        recurrenceDays: formRecurrenceDays,
       });
       setSelectedDateKey(formDateKey);
     }
@@ -1020,6 +1033,53 @@ export function ScheduleView({
                   {opt.label}
                 </button>
               ))}
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between">
+              <label className="text-[13px] font-semibold text-text-main">
+                Lặp hàng tuần
+              </label>
+              {formRecurrenceDays.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    haptics.tick();
+                    setFormRecurrenceDays([]);
+                  }}
+                  className="text-[11.5px] font-semibold text-text-muted"
+                >
+                  Không lặp
+                </button>
+              )}
+            </div>
+            <div className="grid grid-cols-7 gap-1">
+              {([1, 2, 3, 4, 5, 6, 7] as const).map((dow) => {
+                const active = formRecurrenceDays.includes(dow);
+                return (
+                  <button
+                    key={dow}
+                    type="button"
+                    onClick={() => {
+                      haptics.tick();
+                      setFormRecurrenceDays((prev) =>
+                        prev.includes(dow)
+                          ? prev.filter((d) => d !== dow)
+                          : [...prev, dow].sort((a, b) => a - b),
+                      );
+                    }}
+                    className={cn(
+                      "tanage-chrome min-h-[36px] rounded-xl border text-[12px] font-bold active:scale-95",
+                      active
+                        ? "border-accent-lime bg-accent-lime text-accent-lime-foreground"
+                        : "border-border-glass bg-surface-subtle text-text-muted",
+                    )}
+                  >
+                    {dow === 7 ? "CN" : `T${dow + 1}`}
+                  </button>
+                );
+              })}
             </div>
           </div>
 

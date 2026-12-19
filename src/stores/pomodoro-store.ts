@@ -1,15 +1,21 @@
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
+import type { FocusContextKind, PomodoroStatus } from "@/types/domain";
 import { getTodayDateKeyVN } from "@/lib/date-vn";
 import { createSafeId } from "@/lib/safe-id";
 import { tanageQueryClient } from "@/queries/query-client";
 import { tanageKeys } from "@/queries/query-keys";
 import { routineRepo } from "@/repositories/routine-repo";
 import { tanageRealtimeClient } from "@/sync/realtime-client";
-import type { PomodoroStatus } from "@/types/domain";
 
 export const POMODORO_STORAGE_KEY = "tanage:v3:pomodoro";
 const POMO_CREDIT_LOCK_NAME = "tanage:pomo-credit";
+
+export interface PomodoroFocusContext {
+  readonly contextKind: FocusContextKind;
+  readonly contextId?: string | null;
+  readonly contextLabel: string;
+}
 
 export interface PomodoroPersistedState {
   readonly sessionId: string | null;
@@ -18,6 +24,8 @@ export interface PomodoroPersistedState {
   readonly endAtEpochMs: number | null;
   readonly pausedRemainingSec: number;
   readonly focusLabel: string;
+  readonly focusContextKind: FocusContextKind;
+  readonly focusContextId: string | null;
   readonly startedDateKey: string | null;
   readonly lastCreditedSessionId: string | null;
 }
@@ -28,7 +36,12 @@ export interface PomodoroCreditResult {
 }
 
 export interface PomodoroStore extends PomodoroPersistedState {
-  readonly startSession: (durationMin: number, focusLabel?: string) => void;
+  readonly setFocusContext: (ctx: PomodoroFocusContext) => void;
+  readonly startSession: (
+    durationMin: number,
+    focusLabel?: string,
+    context?: PomodoroFocusContext,
+  ) => void;
   readonly pauseSession: () => void;
   readonly resumeSession: () => void;
   readonly addMinutes: (deltaMin: number) => void;
@@ -51,12 +64,13 @@ const INITIAL_POMODORO_STATE: PomodoroPersistedState = {
   durationSec: DEFAULT_DURATION_SEC,
   endAtEpochMs: null,
   pausedRemainingSec: DEFAULT_DURATION_SEC,
-  focusLabel: "Tập trung sâu",
+  focusLabel: "Tự học",
+  focusContextKind: "free",
+  focusContextId: null,
   startedDateKey: null,
   lastCreditedSessionId: null,
 };
 
-// In-RAM fallback serialization lock when navigator.locks is unavailable
 let ramCreditLock: Promise<unknown> = Promise.resolve();
 
 async function runWithPomoCreditLock<T>(work: () => Promise<T>): Promise<T> {
@@ -73,12 +87,57 @@ async function runWithPomoCreditLock<T>(work: () => Promise<T>): Promise<T> {
   return next;
 }
 
+/**
+ * Registers or cancels the server-side Cloudflare Worker Cron alarm so a
+ * lock-screen push notification fires even if the user closes Tanage completely.
+ */
+function syncServerPomodoroAlarm(
+  state: Pick<
+    PomodoroPersistedState,
+    "status" | "sessionId" | "focusLabel" | "durationSec" | "endAtEpochMs"
+  >,
+): void {
+  if (typeof fetch !== "function" || typeof window === "undefined") return;
+
+  if (
+    state.status === "running" &&
+    state.sessionId &&
+    state.endAtEpochMs &&
+    state.endAtEpochMs > Date.now()
+  ) {
+    void fetch("/api/v1/pomodoro/alarm", {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        sessionId: state.sessionId,
+        focusLabel: state.focusLabel || "Tập trung sâu",
+        durationMin: Math.max(1, Math.round(state.durationSec / 60)),
+        endAtEpochMs: state.endAtEpochMs,
+      }),
+    }).catch(() => undefined);
+    return;
+  }
+
+  void fetch("/api/v1/pomodoro/alarm", {
+    method: "DELETE",
+    credentials: "include",
+  }).catch(() => undefined);
+}
+
 function broadcastPomodoroStateSnapshot(
   state: Pick<
     PomodoroPersistedState,
-    "status" | "focusLabel" | "endAtEpochMs" | "pausedRemainingSec"
+    | "status"
+    | "sessionId"
+    | "focusLabel"
+    | "durationSec"
+    | "endAtEpochMs"
+    | "pausedRemainingSec"
   >,
 ): void {
+  syncServerPomodoroAlarm(state);
+
   if (state.status === "idle") {
     void tanageRealtimeClient.broadcastActiveFocus(null);
     return;
@@ -99,23 +158,31 @@ function broadcastPomodoroStateSnapshot(
   });
 }
 
-/**
- * Zustand Store 3/3: Wall-Clock Anchored Pomodoro Timer & Idempotent Focus Credit Bridge.
- * Persisted in localStorage ("tanage:v3:pomodoro").
- * - Never decrements a tick counter; always computes remaining = ceil((endAtEpochMs - Date.now()) / 1000).
- * - Credits completed minutes into Dexie dailyVitals inside an atomic, Web-Lock & appMeta guarded tx.
- */
 export const usePomodoroStore = create<PomodoroStore>()(
   persist(
     (set, get) => ({
       ...INITIAL_POMODORO_STATE,
 
-      startSession: (durationMin, focusLabel = "Tập trung sâu") => {
+      setFocusContext: (ctx) =>
+        set({
+          focusContextKind: ctx.contextKind,
+          focusContextId: ctx.contextId ?? null,
+          focusLabel: ctx.contextLabel.trim() || "Tự học",
+        }),
+
+      startSession: (durationMin, focusLabel, context) => {
         const safeMin = Math.max(1, Math.min(180, Math.round(durationMin)));
         const durationSec = safeMin * 60;
         const nowMs = Date.now();
         const startedDateKey = getTodayDateKeyVN(new Date(nowMs));
         const sessionId = createSafeId("pomo");
+        const prev = get();
+        const nextKind = context?.contextKind ?? prev.focusContextKind ?? "free";
+        const nextId =
+          context !== undefined ? (context.contextId ?? null) : prev.focusContextId;
+        const nextLabel =
+          (context?.contextLabel ?? focusLabel ?? prev.focusLabel).trim() ||
+          "Tự học";
 
         set({
           sessionId,
@@ -123,7 +190,9 @@ export const usePomodoroStore = create<PomodoroStore>()(
           durationSec,
           endAtEpochMs: nowMs + durationSec * 1000,
           pausedRemainingSec: durationSec,
-          focusLabel,
+          focusLabel: nextLabel,
+          focusContextKind: nextKind,
+          focusContextId: nextId,
           startedDateKey,
         });
         broadcastPomodoroStateSnapshot(get());
@@ -205,7 +274,7 @@ export const usePomodoroStore = create<PomodoroStore>()(
           try {
             window.localStorage.removeItem(POMODORO_STORAGE_KEY);
           } catch {
-            // Ignore storage restriction
+            // Ignore
           }
         }
       },
@@ -252,11 +321,15 @@ export const usePomodoroStore = create<PomodoroStore>()(
               targetDateKey,
               creditMinutes,
               targetSessionId,
+              {
+                contextKind: current.focusContextKind ?? "free",
+                contextId: current.focusContextId ?? undefined,
+                contextLabel: current.focusLabel || "Tự học",
+              },
             );
             minutesAdded = creditOutcome.minutesAdded;
           }
 
-          // Only update lastCreditedSessionId & transition to idle AFTER Dexie tx commits
           set({
             sessionId: null,
             status: "idle",
@@ -303,6 +376,11 @@ export const usePomodoroStore = create<PomodoroStore>()(
               targetDateKey,
               creditMinutes,
               targetSessionId,
+              {
+                contextKind: current.focusContextKind ?? "free",
+                contextId: current.focusContextId ?? undefined,
+                contextLabel: current.focusLabel || "Tự học",
+              },
             );
             minutesAdded = creditOutcome.minutesAdded;
           }
@@ -340,6 +418,8 @@ export const usePomodoroStore = create<PomodoroStore>()(
         endAtEpochMs: state.endAtEpochMs,
         pausedRemainingSec: state.pausedRemainingSec,
         focusLabel: state.focusLabel,
+        focusContextKind: state.focusContextKind,
+        focusContextId: state.focusContextId,
         startedDateKey: state.startedDateKey,
         lastCreditedSessionId: state.lastCreditedSessionId,
       }),
@@ -347,10 +427,6 @@ export const usePomodoroStore = create<PomodoroStore>()(
   ),
 );
 
-/**
- * Attaches mobile lifecycle listeners (visibilitychange + pageshow) so waking a locked phone
- * reconciles any Pomodoro session that finished while the screen was off and credits Dexie once.
- */
 export function startPomodoroVisibilityBridge(
   onAutoCompleted?: (minutesCredited: number) => void,
 ): () => void {
@@ -367,9 +443,7 @@ export function startPomodoroVisibilityBridge(
           onAutoCompleted?.(res.minutesCredited);
         }
       })
-      .catch(() => {
-        // Ignore transient wakeup errors; next tick or wakeup retries idempotently
-      });
+      .catch(() => undefined);
   };
 
   const onVisibility = () => {

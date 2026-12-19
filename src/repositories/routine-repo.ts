@@ -1,35 +1,48 @@
 import Dexie from "dexie";
-import {
-  cascadeSoftDeleteChildMediaInTx,
-  enqueueOutboxOp,
-  recordUndoEntry,
-} from "@/db/journal-ops";
+import { enqueueOutboxOp, recordUndoEntry } from "@/db/journal-ops";
 import { createDefaultDailyVitalsRecord } from "@/db/seed";
-import { db, nowSynced, toPlainPayload } from "@/db/tanage-db";
+import { APP_META_KEYS, db, nowSynced, toPlainPayload } from "@/db/tanage-db";
 import type {
+  DailySnapshotRecord,
   DailyVitalsRecord,
-  ExpenseRecord,
   TimeBlockRecord,
+  WeeklyReportRecord,
 } from "@/db/tanage-db";
 import {
   addDaysToDateKey,
   formatMinutesToHm,
   getCurrentTimeMinutesVN,
+  getDayOfWeekFromDateKey,
+  getMondayWeekDateKeys,
   getMonthKeyFromDateKey,
+  getTodayDateKeyVN,
   parseHmToMinutes,
 } from "@/lib/date-vn";
 import { createSafeId } from "@/lib/safe-id";
 import { foregroundSyncEngine } from "@/sync/foreground-sync";
 import { isQuotaExceededError, storageGuard } from "@/sync/storage-guard";
-import type { TimeBlockCategory } from "@/types/domain";
+import type {
+  DayOfWeek,
+  FocusContextKind,
+  FocusSessionEntry,
+  HydrationDrinkType,
+  HydrationLogEntry,
+  SleepFeeling,
+  SleepLateReason,
+  TimeBlockCategory,
+  UnderstandingLevel,
+  WorkoutActivityType,
+  WorkoutIntensity,
+  WorkoutLogEntry,
+} from "@/types/domain";
 
 export interface RoutineOverviewData {
   readonly dateKey: string;
   readonly monthKey: string;
   readonly timeBlocks: readonly TimeBlockRecord[];
   readonly allTimeBlocks: readonly TimeBlockRecord[];
-  readonly expenses: readonly ExpenseRecord[];
   readonly vitals: DailyVitalsRecord;
+  readonly recentVitals: readonly DailyVitalsRecord[];
 }
 
 export interface AddTimeBlockInput {
@@ -39,6 +52,8 @@ export interface AddTimeBlockInput {
   readonly title: string;
   readonly category: TimeBlockCategory;
   readonly note?: string;
+  readonly recurrenceDays?: readonly DayOfWeek[];
+  readonly recurringTemplateId?: string;
 }
 
 export interface UpdateTimeBlockPatch {
@@ -49,25 +64,37 @@ export interface UpdateTimeBlockPatch {
   readonly category?: TimeBlockCategory;
   readonly note?: string;
   readonly completed?: boolean;
+  readonly recurrenceDays?: readonly DayOfWeek[];
 }
 
-export interface AddExpenseInput {
+export interface LogHydrationInput {
   readonly dateKey: string;
-  readonly amount: number;
-  readonly category: string;
-  readonly note: string;
+  readonly drinkType: HydrationDrinkType;
+  readonly volumeMl: number;
 }
 
-export interface UpdateExpensePatch {
-  readonly dateKey?: string;
-  readonly amount?: number;
-  readonly category?: string;
+export interface LogSleepInput {
+  readonly dateKey: string;
+  readonly sleepHours: number;
+  readonly bedtimeHm?: string;
+  readonly wakeHm?: string;
+  readonly quality?: UnderstandingLevel;
+  readonly feeling?: SleepFeeling;
+  readonly lateReason?: SleepLateReason | null;
+}
+
+export interface LogWorkoutInput {
+  readonly dateKey: string;
+  readonly activityType: WorkoutActivityType;
+  readonly durationMin: number;
+  readonly intensity: WorkoutIntensity;
   readonly note?: string;
 }
 
-export interface UpdateBudgetsInput {
-  readonly dailyBudget: number;
-  readonly monthlyBudget: number;
+export interface FocusCreditContext {
+  readonly contextKind: FocusContextKind;
+  readonly contextId?: string;
+  readonly contextLabel: string;
 }
 
 export interface RepoMutationResult<T> {
@@ -75,11 +102,33 @@ export interface RepoMutationResult<T> {
   readonly undoId: string | null;
 }
 
+export const DRINK_TYPE_META: Readonly<
+  Record<
+    HydrationDrinkType,
+    {
+      readonly label: string;
+      readonly hydrationFactor: number;
+      readonly caffeinePer100ml: number;
+    }
+  >
+> = {
+  water: { label: "Nước lọc", hydrationFactor: 1.0, caffeinePer100ml: 0 },
+  electrolyte: { label: "Điện giải", hydrationFactor: 1.1, caffeinePer100ml: 0 },
+  milk: { label: "Sữa", hydrationFactor: 1.05, caffeinePer100ml: 0 },
+  tea: { label: "Trà", hydrationFactor: 0.9, caffeinePer100ml: 20 },
+  coffee: { label: "Cà phê", hydrationFactor: 0.8, caffeinePer100ml: 60 },
+};
+
 function handleWriteError(error: unknown): never {
   if (isQuotaExceededError(error)) {
     storageGuard.reportQuotaError(error);
   }
   throw error;
+}
+
+function getCurrentTimeHmVN(nowMs = Date.now()): string {
+  const vn = new Date(nowMs + 7 * 60 * 60 * 1000);
+  return `${String(vn.getUTCHours()).padStart(2, "0")}:${String(vn.getUTCMinutes()).padStart(2, "0")}`;
 }
 
 export const routineRepo = {
@@ -98,56 +147,52 @@ export const routineRepo = {
       .toArray();
   },
 
-  async readExpensesByDate(dateKey: string): Promise<ExpenseRecord[]> {
-    return db.expenses
-      .where("[dateKey+createdAt]")
-      .between([dateKey, Dexie.minKey], [dateKey, Dexie.maxKey])
-      .reverse()
-      .filter((r) => r.deletedAt === null)
-      .toArray();
-  },
-
-  async readExpensesByMonth(monthKey: string): Promise<ExpenseRecord[]> {
-    const rows = await db.expenses
-      .where("monthKey")
-      .equals(monthKey)
-      .filter((r) => r.deletedAt === null)
-      .toArray();
-    return rows.sort((a, b) => b.createdAt - a.createdAt);
-  },
-
-  async readAllExpenses(): Promise<ExpenseRecord[]> {
-    const rows = await db.expenses
-      .orderBy("updatedAt")
-      .reverse()
-      .filter((r) => r.deletedAt === null)
-      .toArray();
-    return rows.sort((a, b) => b.createdAt - a.createdAt);
-  },
-
   async readDailyVitals(dateKey: string): Promise<DailyVitalsRecord> {
     const found = await db.dailyVitals.get(dateKey);
     if (!found || found.deletedAt !== null) {
       return createDefaultDailyVitalsRecord(dateKey);
     }
-    return found;
+    return {
+      ...createDefaultDailyVitalsRecord(dateKey, found.updatedAt),
+      ...found,
+      caffeineMg: found.caffeineMg ?? 0,
+      drinkLogs: found.drinkLogs ?? [],
+      workoutLogs: found.workoutLogs ?? [],
+      focusSessions: found.focusSessions ?? [],
+    };
+  },
+
+  async readAllDailyVitals(): Promise<DailyVitalsRecord[]> {
+    const rows = await db.dailyVitals
+      .orderBy("dateKey")
+      .filter((r) => r.deletedAt === null)
+      .toArray();
+    return rows.map((row) => ({
+      ...createDefaultDailyVitalsRecord(row.dateKey, row.updatedAt),
+      ...row,
+      caffeineMg: row.caffeineMg ?? 0,
+      drinkLogs: row.drinkLogs ?? [],
+      workoutLogs: row.workoutLogs ?? [],
+      focusSessions: row.focusSessions ?? [],
+    }));
   },
 
   async readRoutineOverview(dateKey: string): Promise<RoutineOverviewData> {
     const monthKey = getMonthKeyFromDateKey(dateKey);
-    const [timeBlocks, allTimeBlocks, expenses, vitals] = await Promise.all([
+    const [timeBlocks, allTimeBlocks, vitals, allVitals] = await Promise.all([
       this.readTimeBlocksByDate(dateKey),
       this.readAllTimeBlocks(),
-      this.readAllExpenses(),
       this.readDailyVitals(dateKey),
+      this.readAllDailyVitals(),
     ]);
+    const recentVitals = allVitals.slice(-14);
     return {
       dateKey,
       monthKey,
       timeBlocks,
       allTimeBlocks,
-      expenses,
       vitals,
+      recentVitals,
     };
   },
 
@@ -157,6 +202,10 @@ export const routineRepo = {
     try {
       const now = nowSynced();
       const blockId = createSafeId("tb");
+      const cleanRecurrence =
+        input.recurrenceDays && input.recurrenceDays.length > 0
+          ? [...new Set(input.recurrenceDays)].sort((a, b) => a - b)
+          : undefined;
 
       const result = await db.transaction(
         "rw",
@@ -189,6 +238,10 @@ export const routineRepo = {
             category: input.category,
             completed: false,
             note: input.note?.trim() || undefined,
+            ...(cleanRecurrence ? { recurrenceDays: cleanRecurrence } : {}),
+            ...(input.recurringTemplateId
+              ? { recurringTemplateId: input.recurringTemplateId }
+              : {}),
             updatedAt: now,
             syncStatus: "pending",
             deletedAt: null,
@@ -225,6 +278,150 @@ export const routineRepo = {
     } catch (error) {
       handleWriteError(error);
     }
+  },
+
+  /**
+   * Materializes weekly recurring personal timeBlocks into the current ISO week
+   * without duplicating existing instances (idempotent per Monday week key).
+   */
+  async materializeRecurringTimeBlocksForWeek(
+    referenceDateKey = getTodayDateKeyVN(),
+  ): Promise<number> {
+    try {
+      const weekDates = getMondayWeekDateKeys(referenceDateKey);
+      const mondayKey = weekDates[0] ?? referenceDateKey;
+      const metaRow = await db.appMeta.get(
+        APP_META_KEYS.TIMEBLOCK_LAST_MATERIALIZED_WEEK,
+      );
+      const allBlocks = await this.readAllTimeBlocks();
+      const templates = allBlocks.filter(
+        (b) =>
+          b.recurrenceDays &&
+          b.recurrenceDays.length > 0 &&
+          !b.recurringTemplateId,
+      );
+
+      if (templates.length === 0) {
+        if (metaRow?.value !== mondayKey) {
+          await db.appMeta.put({
+            key: APP_META_KEYS.TIMEBLOCK_LAST_MATERIALIZED_WEEK,
+            value: mondayKey,
+          });
+        }
+        return 0;
+      }
+
+      const now = nowSynced();
+      let created = 0;
+
+      await db.transaction(
+        "rw",
+        [db.timeBlocks, db.syncOutbox, db.appMeta],
+        async () => {
+          for (const tmpl of templates) {
+            const days = tmpl.recurrenceDays ?? [];
+            for (const dateKey of weekDates) {
+              const dow = getDayOfWeekFromDateKey(dateKey);
+              if (!days.includes(dow)) continue;
+              if (dateKey === tmpl.dateKey) continue;
+
+              const exists = allBlocks.some(
+                (b) =>
+                  b.dateKey === dateKey &&
+                  (b.recurringTemplateId === tmpl.id ||
+                    (b.title === tmpl.title && b.startTimeHm === tmpl.startTimeHm)),
+              );
+              if (exists) continue;
+
+              const instanceId = createSafeId("tbr");
+              const instance: TimeBlockRecord = {
+                id: instanceId,
+                dateKey,
+                order: tmpl.order,
+                startTimeHm: tmpl.startTimeHm,
+                durationMin: tmpl.durationMin,
+                title: tmpl.title,
+                category: tmpl.category,
+                completed: false,
+                note: tmpl.note,
+                recurringTemplateId: tmpl.id,
+                updatedAt: now,
+                syncStatus: "pending",
+                deletedAt: null,
+                hasEverSynced: false,
+              };
+              await db.timeBlocks.put(instance);
+              await enqueueOutboxOp({
+                entityTable: "timeBlocks",
+                entityId: instanceId,
+                operation: "CREATE",
+                payload: toPlainPayload(instance),
+                baseUpdatedAt: null,
+                baseSnapshot: null,
+                clientTimestamp: now,
+              });
+              created += 1;
+            }
+          }
+
+          await db.appMeta.put({
+            key: APP_META_KEYS.TIMEBLOCK_LAST_MATERIALIZED_WEEK,
+            value: mondayKey,
+          });
+        },
+      );
+
+      if (created > 0) foregroundSyncEngine.scheduleFlush();
+      return created;
+    } catch {
+      return 0;
+    }
+  },
+
+  async rolloverUnfinishedBlocksToDate(
+    blockIds: readonly string[],
+    targetDateKey: string,
+  ): Promise<number> {
+    if (blockIds.length === 0) return 0;
+    const now = nowSynced();
+    let moved = 0;
+
+    await db.transaction("rw", [db.timeBlocks, db.syncOutbox], async () => {
+      for (const id of blockIds) {
+        const src = await db.timeBlocks.get(id);
+        if (!src || src.deletedAt !== null || src.completed) continue;
+        const newId = createSafeId("tb");
+        const cloned: TimeBlockRecord = {
+          id: newId,
+          dateKey: targetDateKey,
+          order: src.order,
+          startTimeHm: src.startTimeHm,
+          durationMin: src.durationMin,
+          title: src.title,
+          category: src.category,
+          completed: false,
+          note: src.note,
+          updatedAt: now,
+          syncStatus: "pending",
+          deletedAt: null,
+          hasEverSynced: false,
+        };
+        await db.timeBlocks.put(cloned);
+        await enqueueOutboxOp({
+          entityTable: "timeBlocks",
+          entityId: newId,
+          operation: "CREATE",
+          payload: toPlainPayload(cloned),
+          baseUpdatedAt: null,
+          baseSnapshot: null,
+          clientTimestamp: now,
+        });
+        moved += 1;
+      }
+    });
+
+    if (moved > 0) foregroundSyncEngine.scheduleFlush();
+    return moved;
   },
 
   async toggleTimeBlockCompleted(
@@ -288,9 +485,7 @@ export const routineRepo = {
     try {
       const now = nowSynced();
       const orderMap = new Map<string, number>();
-      orderedIds.forEach((id, idx) => {
-        orderMap.set(id, idx);
-      });
+      orderedIds.forEach((id, idx) => orderMap.set(id, idx));
 
       const updatedBlocks = await db.transaction(
         "rw",
@@ -302,7 +497,6 @@ export const routineRepo = {
             .filter((b) => b.deletedAt === null)
             .toArray();
 
-          const changed: TimeBlockRecord[] = [];
           for (const block of existing) {
             const nextOrder = orderMap.get(block.id);
             if (nextOrder === undefined || nextOrder === block.order) continue;
@@ -323,7 +517,6 @@ export const routineRepo = {
               changedFields: ["order"],
               clientTimestamp: now,
             });
-            changed.push(nextBlock);
           }
 
           return existing
@@ -395,11 +588,8 @@ export const routineRepo = {
               .between([nextDateKey, Dexie.minKey], [nextDateKey, Dexie.maxKey])
               .filter((b) => b.deletedAt === null && b.id !== blockId)
               .toArray();
-            const maxOrder = targetDayBlocks.reduce(
-              (acc, b) => Math.max(acc, b.order),
-              -1,
-            );
-            nextOrder = maxOrder + 1;
+            nextOrder =
+              targetDayBlocks.reduce((acc, b) => Math.max(acc, b.order), -1) + 1;
           }
 
           const updated: TimeBlockRecord = {
@@ -411,14 +601,6 @@ export const routineRepo = {
             syncStatus: "pending",
           };
 
-          const changedFields: string[] = [];
-          if (nextDateKey !== target.dateKey) changedFields.push("dateKey");
-          if (nextStartTimeHm !== target.startTimeHm) {
-            changedFields.push("startTimeHm");
-          }
-          if (nextOrder !== target.order) changedFields.push("order");
-          if (changedFields.length === 0) changedFields.push("startTimeHm");
-
           await db.timeBlocks.put(updated);
           await enqueueOutboxOp({
             entityTable: "timeBlocks",
@@ -427,7 +609,7 @@ export const routineRepo = {
             payload: toPlainPayload(updated),
             baseUpdatedAt: target.updatedAt,
             baseSnapshot: toPlainPayload(target),
-            changedFields,
+            changedFields: ["dateKey", "startTimeHm", "order"],
             clientTimestamp: now,
           });
           const undoId = await recordUndoEntry({
@@ -487,49 +669,36 @@ export const routineRepo = {
               targetDayBlocks.reduce((acc, b) => Math.max(acc, b.order), -1) + 1;
           }
 
-          const nextTitle =
-            patch.title !== undefined && patch.title.trim().length > 0
-              ? patch.title.trim()
-              : target.title;
-          const nextDuration =
-            patch.durationMin !== undefined
-              ? Math.max(15, Math.min(720, Math.round(patch.durationMin)))
-              : target.durationMin;
-          const nextNote =
-            patch.note !== undefined
-              ? patch.note.trim() || undefined
-              : target.note;
+          const nextRecurrence =
+            patch.recurrenceDays !== undefined
+              ? patch.recurrenceDays.length > 0
+                ? [...new Set(patch.recurrenceDays)].sort((a, b) => a - b)
+                : undefined
+              : target.recurrenceDays;
 
           const next: TimeBlockRecord = {
             ...target,
             dateKey: nextDateKey,
             order: nextOrder,
             startTimeHm: patch.startTimeHm ?? target.startTimeHm,
-            durationMin: nextDuration,
-            title: nextTitle,
+            durationMin:
+              patch.durationMin !== undefined
+                ? Math.max(15, Math.min(720, Math.round(patch.durationMin)))
+                : target.durationMin,
+            title:
+              patch.title !== undefined && patch.title.trim().length > 0
+                ? patch.title.trim()
+                : target.title,
             category: patch.category ?? target.category,
             completed: patch.completed ?? target.completed,
-            note: nextNote,
+            note:
+              patch.note !== undefined
+                ? patch.note.trim() || undefined
+                : target.note,
+            recurrenceDays: nextRecurrence,
             updatedAt: now,
             syncStatus: "pending",
           };
-
-          const changedFields: string[] = [];
-          if (next.dateKey !== target.dateKey) changedFields.push("dateKey");
-          if (next.order !== target.order) changedFields.push("order");
-          if (next.startTimeHm !== target.startTimeHm) {
-            changedFields.push("startTimeHm");
-          }
-          if (next.durationMin !== target.durationMin) {
-            changedFields.push("durationMin");
-          }
-          if (next.title !== target.title) changedFields.push("title");
-          if (next.category !== target.category) changedFields.push("category");
-          if (next.completed !== target.completed) {
-            changedFields.push("completed");
-          }
-          if (next.note !== target.note) changedFields.push("note");
-          if (changedFields.length === 0) return target;
 
           await db.timeBlocks.put(next);
           await enqueueOutboxOp({
@@ -539,7 +708,17 @@ export const routineRepo = {
             payload: toPlainPayload(next),
             baseUpdatedAt: target.updatedAt,
             baseSnapshot: toPlainPayload(target),
-            changedFields,
+            changedFields: [
+              "dateKey",
+              "order",
+              "startTimeHm",
+              "durationMin",
+              "title",
+              "category",
+              "completed",
+              "note",
+              "recurrenceDays",
+            ],
             clientTimestamp: now,
           });
           return next;
@@ -570,11 +749,7 @@ export const routineRepo = {
             entityTable: "timeBlocks",
             entityId: blockId,
             operation: "DELETE",
-            payload: {
-              id: blockId,
-              deletedAt: now,
-              updatedAt: now,
-            },
+            payload: { id: blockId, deletedAt: now, updatedAt: now },
             baseUpdatedAt: target.updatedAt,
             baseSnapshot: toPlainPayload(target),
             changedFields: ["deletedAt"],
@@ -612,134 +787,75 @@ export const routineRepo = {
     }
   },
 
-  async addExpense(
-    input: AddExpenseInput,
-  ): Promise<RepoMutationResult<ExpenseRecord> | null> {
-    const cleanAmount = Math.round(input.amount);
-    if (
-      !Number.isFinite(cleanAmount) ||
-      cleanAmount < 1_000 ||
-      cleanAmount > 500_000_000
-    ) {
-      return null;
-    }
+  /* ==========================================================================
+   * Deep Health Vitals: Hydration (+Caffeine & Drink Factor), Sleep, Workout
+   * ======================================================================== */
 
+  async logHydrationDrink(
+    input: LogHydrationInput,
+  ): Promise<RepoMutationResult<DailyVitalsRecord>> {
     try {
       const now = nowSynced();
-      const expenseId = createSafeId("exp");
-      const record: ExpenseRecord = {
-        id: expenseId,
-        dateKey: input.dateKey,
-        monthKey: getMonthKeyFromDateKey(input.dateKey),
-        amount: cleanAmount,
-        category: input.category.trim() || "Sinh hoạt",
-        note: input.note.trim() || input.category.trim() || "Chi tiêu nhanh",
-        createdAt: now,
-        updatedAt: now,
-        syncStatus: "pending",
-        deletedAt: null,
-        hasEverSynced: false,
+      const meta = DRINK_TYPE_META[input.drinkType];
+      const volumeMl = Math.max(30, Math.min(2000, Math.round(input.volumeMl)));
+      const effectiveMl = Math.round(volumeMl * meta.hydrationFactor);
+      const caffeineMg = Math.round((volumeMl / 100) * meta.caffeinePer100ml);
+
+      const entry: HydrationLogEntry = {
+        id: createSafeId("hyd"),
+        loggedAt: now,
+        timeHm: getCurrentTimeHmVN(now),
+        drinkType: input.drinkType,
+        volumeMl,
+        hydrationFactor: meta.hydrationFactor,
+        effectiveMl,
+        caffeineMg,
       };
 
-      const undoId = await db.transaction(
-        "rw",
-        [db.expenses, db.syncOutbox, db.undoJournal],
-        async () => {
-          await db.expenses.put(record);
-          await enqueueOutboxOp({
-            entityTable: "expenses",
-            entityId: expenseId,
-            operation: "CREATE",
-            payload: toPlainPayload(record),
-            baseUpdatedAt: null,
-            baseSnapshot: null,
-            clientTimestamp: now,
-          });
-          return recordUndoEntry({
-            label: `Chi tiêu ${record.note}`,
-            patches: [
-              {
-                kind: "create_inverse",
-                table: "expenses",
-                entityId: expenseId,
-              },
-            ],
-          });
-        },
-      );
-
-      foregroundSyncEngine.scheduleFlush();
-      return { data: record, undoId };
-    } catch (error) {
-      handleWriteError(error);
-    }
-  },
-
-  async updateExpense(
-    expenseId: string,
-    patch: UpdateExpensePatch,
-  ): Promise<RepoMutationResult<ExpenseRecord> | null> {
-    try {
-      const now = nowSynced();
       const updated = await db.transaction(
         "rw",
-        [db.expenses, db.syncOutbox],
+        [db.dailyVitals, db.syncOutbox],
         async () => {
-          const target = await db.expenses.get(expenseId);
-          if (!target || target.deletedAt !== null) return null;
+          const existing = await db.dailyVitals.get(input.dateKey);
+          const isNew = !existing;
+          const base =
+            existing && existing.deletedAt === null
+              ? {
+                  ...createDefaultDailyVitalsRecord(input.dateKey, now),
+                  ...existing,
+                }
+              : createDefaultDailyVitalsRecord(input.dateKey, now);
 
-          const nextDateKey = patch.dateKey ?? target.dateKey;
-          const nextMonthKey = getMonthKeyFromDateKey(nextDateKey);
-          const rawAmount =
-            patch.amount !== undefined ? Math.round(patch.amount) : target.amount;
-          if (!Number.isFinite(rawAmount) || rawAmount < 1_000 || rawAmount > 500_000_000) {
-            return null;
-          }
-
-          const nextCategory =
-            patch.category !== undefined && patch.category.trim().length > 0
-              ? patch.category.trim()
-              : target.category;
-          const nextNote =
-            patch.note !== undefined
-              ? patch.note.trim() || nextCategory
-              : target.note;
-
-          const next: ExpenseRecord = {
-            ...target,
-            dateKey: nextDateKey,
-            monthKey: nextMonthKey,
-            amount: rawAmount,
-            category: nextCategory,
-            note: nextNote,
+          const nextLogs = [entry, ...(base.drinkLogs ?? [])].slice(0, 60);
+          const next: DailyVitalsRecord = {
+            ...base,
+            id: input.dateKey,
+            dateKey: input.dateKey,
+            waterMl: Math.min(10_000, base.waterMl + effectiveMl),
+            caffeineMg: Math.min(2_000, (base.caffeineMg ?? 0) + caffeineMg),
+            drinkLogs: nextLogs,
             updatedAt: now,
             syncStatus: "pending",
+            deletedAt: null,
           };
 
-          const changedFields: string[] = [];
-          if (next.dateKey !== target.dateKey) changedFields.push("dateKey");
-          if (next.monthKey !== target.monthKey) changedFields.push("monthKey");
-          if (next.amount !== target.amount) changedFields.push("amount");
-          if (next.category !== target.category) changedFields.push("category");
-          if (next.note !== target.note) changedFields.push("note");
-          if (changedFields.length === 0) return target;
-
-          await db.expenses.put(next);
+          await db.dailyVitals.put(next);
           await enqueueOutboxOp({
-            entityTable: "expenses",
-            entityId: expenseId,
-            operation: "UPDATE",
+            entityTable: "dailyVitals",
+            entityId: input.dateKey,
+            operation: isNew ? "CREATE" : "UPDATE",
             payload: toPlainPayload(next),
-            baseUpdatedAt: target.updatedAt,
-            baseSnapshot: toPlainPayload(target),
-            changedFields,
+            baseUpdatedAt: isNew ? null : existing.updatedAt,
+            baseSnapshot: isNew ? null : toPlainPayload(existing),
+            changedFields: isNew
+              ? undefined
+              : ["waterMl", "caffeineMg", "drinkLogs", "deletedAt"],
             clientTimestamp: now,
           });
           return next;
         },
       );
 
-      if (!updated) return null;
       foregroundSyncEngine.scheduleFlush();
       return { data: updated, undoId: null };
     } catch (error) {
@@ -747,77 +863,52 @@ export const routineRepo = {
     }
   },
 
-  async deleteExpense(
-    expenseId: string,
-  ): Promise<RepoMutationResult<ExpenseRecord> | null> {
+  async removeHydrationLog(
+    dateKey: string,
+    logId: string,
+  ): Promise<RepoMutationResult<DailyVitalsRecord>> {
     try {
       const now = nowSynced();
-      const result = await db.transaction(
+      const updated = await db.transaction(
         "rw",
-        [
-          db.expenses,
-          db.mediaAttachments,
-          db.pendingBlobs,
-          db.syncOutbox,
-          db.undoJournal,
-        ],
+        [db.dailyVitals, db.syncOutbox],
         async () => {
-          const target = await db.expenses.get(expenseId);
-          if (!target || target.deletedAt !== null) return null;
+          const existing = await db.dailyVitals.get(dateKey);
+          const base =
+            existing && existing.deletedAt === null
+              ? { ...createDefaultDailyVitalsRecord(dateKey, now), ...existing }
+              : createDefaultDailyVitalsRecord(dateKey, now);
 
-          const outboxRes = await enqueueOutboxOp({
-            entityTable: "expenses",
-            entityId: expenseId,
-            operation: "DELETE",
-            payload: {
-              id: expenseId,
-              deletedAt: now,
-              updatedAt: now,
-            },
-            baseUpdatedAt: target.updatedAt,
-            baseSnapshot: toPlainPayload(target),
-            changedFields: ["deletedAt"],
-            clientTimestamp: now,
-          });
-
-          const softDeleted: ExpenseRecord = {
-            ...target,
-            deletedAt: now,
+          const target = (base.drinkLogs ?? []).find((l) => l.id === logId);
+          const nextLogs = (base.drinkLogs ?? []).filter((l) => l.id !== logId);
+          const next: DailyVitalsRecord = {
+            ...base,
+            waterMl: Math.max(0, base.waterMl - (target?.effectiveMl ?? 0)),
+            caffeineMg: Math.max(
+              0,
+              (base.caffeineMg ?? 0) - (target?.caffeineMg ?? 0),
+            ),
+            drinkLogs: nextLogs,
             updatedAt: now,
-            syncStatus: outboxRes.action === "annihilated" ? "synced" : "pending",
-            hasEverSynced: target.hasEverSynced ?? false,
+            syncStatus: "pending",
           };
 
-          await db.expenses.put(softDeleted);
-
-          // Cascade cleanup: abort/purge pending_upload media & soft-delete ready media with Undo patches
-          const mediaCascade = await cascadeSoftDeleteChildMediaInTx(
-            "expenses",
-            expenseId,
-            now,
-            { enqueueReadyDelete: outboxRes.action === "annihilated" },
-          );
-
-          const undoId = await recordUndoEntry({
-            label: `Xóa khoản chi: ${target.note}`,
-            patches: [
-              // Put child media restore patches first so reverse unwind restores parent first
-              ...mediaCascade.undoPatches,
-              {
-                kind: "field_patch",
-                table: "expenses",
-                entityId: expenseId,
-                previousFields: { deletedAt: null },
-              },
-            ],
+          await db.dailyVitals.put(next);
+          await enqueueOutboxOp({
+            entityTable: "dailyVitals",
+            entityId: dateKey,
+            operation: existing ? "UPDATE" : "CREATE",
+            payload: toPlainPayload(next),
+            baseUpdatedAt: existing?.updatedAt ?? null,
+            baseSnapshot: existing ? toPlainPayload(existing) : null,
+            changedFields: ["waterMl", "caffeineMg", "drinkLogs"],
+            clientTimestamp: now,
           });
-
-          return { data: softDeleted, undoId };
+          return next;
         },
       );
-
-      if (result) foregroundSyncEngine.scheduleFlush();
-      return result;
+      foregroundSyncEngine.scheduleFlush();
+      return { data: updated, undoId: null };
     } catch (error) {
       handleWriteError(error);
     }
@@ -827,78 +918,191 @@ export const routineRepo = {
     dateKey: string,
     deltaMl: number,
   ): Promise<RepoMutationResult<DailyVitalsRecord>> {
+    if (deltaMl > 0) {
+      return this.logHydrationDrink({
+        dateKey,
+        drinkType: "water",
+        volumeMl: deltaMl,
+      });
+    }
     try {
       const now = nowSynced();
-      const result = await db.transaction(
+      const updated = await db.transaction(
         "rw",
-        [db.dailyVitals, db.syncOutbox, db.undoJournal],
+        [db.dailyVitals, db.syncOutbox],
         async () => {
           const existing = await db.dailyVitals.get(dateKey);
-          const isNew = !existing;
           const base =
             existing && existing.deletedAt === null
-              ? existing
+              ? { ...createDefaultDailyVitalsRecord(dateKey, now), ...existing }
               : createDefaultDailyVitalsRecord(dateKey, now);
-
-          const nextWater = Math.max(0, Math.min(10_000, base.waterMl + deltaMl));
-          const appliedDelta = nextWater - base.waterMl;
-
-          const updated: DailyVitalsRecord = {
+          const next: DailyVitalsRecord = {
             ...base,
-            id: dateKey,
-            dateKey,
-            waterMl: nextWater,
+            waterMl: Math.max(0, Math.min(10_000, base.waterMl + deltaMl)),
             updatedAt: now,
             syncStatus: "pending",
-            deletedAt: null,
           };
-
-          await db.dailyVitals.put(updated);
+          await db.dailyVitals.put(next);
           await enqueueOutboxOp({
             entityTable: "dailyVitals",
             entityId: dateKey,
-            operation: isNew ? "CREATE" : "UPDATE",
-            payload: toPlainPayload(updated),
-            baseUpdatedAt: isNew ? null : existing.updatedAt,
-            baseSnapshot: isNew ? null : toPlainPayload(existing),
-            changedFields: isNew
-              ? undefined
-              : existing.deletedAt !== null
-                ? ["waterMl", "deletedAt"]
-                : ["waterMl"],
-            numericDeltas: isNew ? undefined : { waterMl: appliedDelta },
+            operation: existing ? "UPDATE" : "CREATE",
+            payload: toPlainPayload(next),
+            baseUpdatedAt: existing?.updatedAt ?? null,
+            baseSnapshot: existing ? toPlainPayload(existing) : null,
+            changedFields: ["waterMl"],
             clientTimestamp: now,
           });
-          const undoId = await recordUndoEntry({
-            label:
-              appliedDelta >= 0
-                ? `Nước uống +${appliedDelta}ml`
-                : `Nước uống ${appliedDelta}ml`,
-            patches: [
-              {
-                kind: "numeric_delta",
-                table: "dailyVitals",
-                entityId: dateKey,
-                deltas: { waterMl: appliedDelta },
-                minZeroFields: ["waterMl"],
-              },
-            ],
-          });
-
-          return { data: updated, undoId };
+          return next;
         },
       );
-
       foregroundSyncEngine.scheduleFlush();
-      return result;
+      return { data: updated, undoId: null };
     } catch (error) {
       handleWriteError(error);
     }
   },
 
-  async adjustSleepHours(
+  async logSleepRecord(
+    input: LogSleepInput,
+  ): Promise<RepoMutationResult<DailyVitalsRecord>> {
+    try {
+      const now = nowSynced();
+      const safeHours = Math.max(
+        0,
+        Math.min(24, Math.round(input.sleepHours * 10) / 10),
+      );
+      const updated = await db.transaction(
+        "rw",
+        [db.dailyVitals, db.syncOutbox],
+        async () => {
+          const existing = await db.dailyVitals.get(input.dateKey);
+          const isNew = !existing;
+          const base =
+            existing && existing.deletedAt === null
+              ? {
+                  ...createDefaultDailyVitalsRecord(input.dateKey, now),
+                  ...existing,
+                }
+              : createDefaultDailyVitalsRecord(input.dateKey, now);
+
+          const next: DailyVitalsRecord = {
+            ...base,
+            id: input.dateKey,
+            dateKey: input.dateKey,
+            sleepHours: safeHours,
+            sleepBedtimeHm: input.bedtimeHm ?? base.sleepBedtimeHm,
+            sleepWakeHm: input.wakeHm ?? base.sleepWakeHm,
+            sleepQuality: input.quality ?? base.sleepQuality,
+            sleepFeeling: input.feeling ?? base.sleepFeeling,
+            sleepLateReason:
+              input.lateReason !== undefined
+                ? input.lateReason
+                : base.sleepLateReason,
+            updatedAt: now,
+            syncStatus: "pending",
+            deletedAt: null,
+          };
+
+          await db.dailyVitals.put(next);
+          await enqueueOutboxOp({
+            entityTable: "dailyVitals",
+            entityId: input.dateKey,
+            operation: isNew ? "CREATE" : "UPDATE",
+            payload: toPlainPayload(next),
+            baseUpdatedAt: isNew ? null : existing.updatedAt,
+            baseSnapshot: isNew ? null : toPlainPayload(existing),
+            changedFields: isNew
+              ? undefined
+              : [
+                  "sleepHours",
+                  "sleepBedtimeHm",
+                  "sleepWakeHm",
+                  "sleepQuality",
+                  "sleepFeeling",
+                  "sleepLateReason",
+                  "deletedAt",
+                ],
+            clientTimestamp: now,
+          });
+          return next;
+        },
+      );
+      foregroundSyncEngine.scheduleFlush();
+      return { data: updated, undoId: null };
+    } catch (error) {
+      handleWriteError(error);
+    }
+  },
+
+  async logWorkoutSession(
+    input: LogWorkoutInput,
+  ): Promise<RepoMutationResult<DailyVitalsRecord>> {
+    try {
+      const now = nowSynced();
+      const entry: WorkoutLogEntry = {
+        id: createSafeId("wk"),
+        loggedAt: now,
+        activityType: input.activityType,
+        durationMin: Math.max(5, Math.min(360, Math.round(input.durationMin))),
+        intensity: input.intensity,
+        ...(input.note?.trim() ? { note: input.note.trim().slice(0, 300) } : {}),
+      };
+
+      const updated = await db.transaction(
+        "rw",
+        [db.dailyVitals, db.syncOutbox],
+        async () => {
+          const existing = await db.dailyVitals.get(input.dateKey);
+          const isNew = !existing;
+          const base =
+            existing && existing.deletedAt === null
+              ? {
+                  ...createDefaultDailyVitalsRecord(input.dateKey, now),
+                  ...existing,
+                }
+              : createDefaultDailyVitalsRecord(input.dateKey, now);
+
+          const nextLogs = [entry, ...(base.workoutLogs ?? [])].slice(0, 20);
+          const wasDone = base.workoutDone;
+          const next: DailyVitalsRecord = {
+            ...base,
+            id: input.dateKey,
+            dateKey: input.dateKey,
+            workoutDone: true,
+            workoutLogs: nextLogs,
+            streakDays: wasDone ? base.streakDays : base.streakDays + 1,
+            updatedAt: now,
+            syncStatus: "pending",
+            deletedAt: null,
+          };
+
+          await db.dailyVitals.put(next);
+          await enqueueOutboxOp({
+            entityTable: "dailyVitals",
+            entityId: input.dateKey,
+            operation: isNew ? "CREATE" : "UPDATE",
+            payload: toPlainPayload(next),
+            baseUpdatedAt: isNew ? null : existing.updatedAt,
+            baseSnapshot: isNew ? null : toPlainPayload(existing),
+            changedFields: isNew
+              ? undefined
+              : ["workoutDone", "workoutLogs", "streakDays", "deletedAt"],
+            clientTimestamp: now,
+          });
+          return next;
+        },
+      );
+      foregroundSyncEngine.scheduleFlush();
+      return { data: updated, undoId: null };
+    } catch (error) {
+      handleWriteError(error);
+    }
+  },
+
+  async removeWorkoutLog(
     dateKey: string,
-    deltaHours: number,
+    workoutId: string,
   ): Promise<RepoMutationResult<DailyVitalsRecord>> {
     try {
       const now = nowSynced();
@@ -907,104 +1111,41 @@ export const routineRepo = {
         [db.dailyVitals, db.syncOutbox],
         async () => {
           const existing = await db.dailyVitals.get(dateKey);
-          const isNew = !existing;
           const base =
             existing && existing.deletedAt === null
-              ? existing
+              ? { ...createDefaultDailyVitalsRecord(dateKey, now), ...existing }
               : createDefaultDailyVitalsRecord(dateKey, now);
 
-          const nextSleep = Math.max(
-            0,
-            Math.min(24, Math.round((base.sleepHours + deltaHours) * 2) / 2),
+          const nextLogs = (base.workoutLogs ?? []).filter(
+            (w) => w.id !== workoutId,
           );
-
+          const nextDone = nextLogs.length > 0;
           const next: DailyVitalsRecord = {
             ...base,
-            id: dateKey,
-            dateKey,
-            sleepHours: nextSleep,
-            updatedAt: now,
-            syncStatus: "pending",
-            deletedAt: null,
-          };
-
-          await db.dailyVitals.put(next);
-          await enqueueOutboxOp({
-            entityTable: "dailyVitals",
-            entityId: dateKey,
-            operation: isNew ? "CREATE" : "UPDATE",
-            payload: toPlainPayload(next),
-            baseUpdatedAt: isNew ? null : existing.updatedAt,
-            baseSnapshot: isNew ? null : toPlainPayload(existing),
-            changedFields: isNew
-              ? undefined
-              : existing.deletedAt !== null
-                ? ["sleepHours", "deletedAt"]
-                : ["sleepHours"],
-            clientTimestamp: now,
-          });
-          return next;
-        },
-      );
-
-      foregroundSyncEngine.scheduleFlush();
-      return { data: updated, undoId: null };
-    } catch (error) {
-      handleWriteError(error);
-    }
-  },
-
-  async toggleWorkoutDone(
-    dateKey: string,
-  ): Promise<RepoMutationResult<DailyVitalsRecord>> {
-    try {
-      const now = nowSynced();
-      const updated = await db.transaction(
-        "rw",
-        [db.dailyVitals, db.syncOutbox],
-        async () => {
-          const existing = await db.dailyVitals.get(dateKey);
-          const isNew = !existing;
-          const base =
-            existing && existing.deletedAt === null
-              ? existing
-              : createDefaultDailyVitalsRecord(dateKey, now);
-
-          const nextDone = !base.workoutDone;
-          const nextStreak = nextDone
-            ? base.streakDays + 1
-            : Math.max(0, base.streakDays - 1);
-
-          const next: DailyVitalsRecord = {
-            ...base,
-            id: dateKey,
-            dateKey,
+            workoutLogs: nextLogs,
             workoutDone: nextDone,
-            streakDays: nextStreak,
+            streakDays:
+              !nextDone && base.workoutDone
+                ? Math.max(0, base.streakDays - 1)
+                : base.streakDays,
             updatedAt: now,
             syncStatus: "pending",
-            deletedAt: null,
           };
 
           await db.dailyVitals.put(next);
           await enqueueOutboxOp({
             entityTable: "dailyVitals",
             entityId: dateKey,
-            operation: isNew ? "CREATE" : "UPDATE",
+            operation: existing ? "UPDATE" : "CREATE",
             payload: toPlainPayload(next),
-            baseUpdatedAt: isNew ? null : existing.updatedAt,
-            baseSnapshot: isNew ? null : toPlainPayload(existing),
-            changedFields: isNew
-              ? undefined
-              : existing.deletedAt !== null
-                ? ["workoutDone", "streakDays", "deletedAt"]
-                : ["workoutDone", "streakDays"],
+            baseUpdatedAt: existing?.updatedAt ?? null,
+            baseSnapshot: existing ? toPlainPayload(existing) : null,
+            changedFields: ["workoutDone", "workoutLogs", "streakDays"],
             clientTimestamp: now,
           });
           return next;
         },
       );
-
       foregroundSyncEngine.scheduleFlush();
       return { data: updated, undoId: null };
     } catch (error) {
@@ -1012,75 +1153,11 @@ export const routineRepo = {
     }
   },
 
-  async updateBudgets(
-    dateKey: string,
-    input: UpdateBudgetsInput,
-  ): Promise<RepoMutationResult<DailyVitalsRecord>> {
-    try {
-      const now = nowSynced();
-      const safeDaily = Math.max(10_000, Math.min(50_000_000, Math.round(input.dailyBudget)));
-      const safeMonthly = Math.max(
-        safeDaily,
-        Math.min(500_000_000, Math.round(input.monthlyBudget)),
-      );
-
-      const updated = await db.transaction(
-        "rw",
-        [db.dailyVitals, db.syncOutbox],
-        async () => {
-          const existing = await db.dailyVitals.get(dateKey);
-          const isNew = !existing;
-          const base =
-            existing && existing.deletedAt === null
-              ? existing
-              : createDefaultDailyVitalsRecord(dateKey, now);
-
-          const next: DailyVitalsRecord = {
-            ...base,
-            id: dateKey,
-            dateKey,
-            dailyBudget: safeDaily,
-            monthlyBudget: safeMonthly,
-            updatedAt: now,
-            syncStatus: "pending",
-            deletedAt: null,
-          };
-
-          await db.dailyVitals.put(next);
-          await enqueueOutboxOp({
-            entityTable: "dailyVitals",
-            entityId: dateKey,
-            operation: isNew ? "CREATE" : "UPDATE",
-            payload: toPlainPayload(next),
-            baseUpdatedAt: isNew ? null : existing.updatedAt,
-            baseSnapshot: isNew ? null : toPlainPayload(existing),
-            changedFields: isNew
-              ? undefined
-              : existing.deletedAt !== null
-                ? ["dailyBudget", "monthlyBudget", "deletedAt"]
-                : ["dailyBudget", "monthlyBudget"],
-            clientTimestamp: now,
-          });
-          return next;
-        },
-      );
-
-      foregroundSyncEngine.scheduleFlush();
-      return { data: updated, undoId: null };
-    } catch (error) {
-      handleWriteError(error);
-    }
-  },
-
-  /**
-   * Idempotent Pomodoro Focus Credit Bridge (cross-tab & crash-safe):
-   * Atomically checks `appMeta.get("credited_pomo:" + sessionId)` inside the SAME
-   * Dexie rw transaction that increments `dailyVitals.focusMinutes` for `dateKey`.
-   */
   async creditCompletedFocusMinutes(
     dateKey: string,
     minutes: number,
     sessionId: string,
+    context?: FocusCreditContext,
   ): Promise<{
     readonly credited: boolean;
     readonly minutesAdded: number;
@@ -1097,11 +1174,7 @@ export const routineRepo = {
         async () => {
           const alreadyCredited = await db.appMeta.get(creditKey);
           if (alreadyCredited) {
-            return {
-              credited: false,
-              minutesAdded: 0,
-              data: null,
-            };
+            return { credited: false, minutesAdded: 0, data: null };
           }
 
           await db.appMeta.put({ key: creditKey, value: now });
@@ -1110,14 +1183,33 @@ export const routineRepo = {
           const isNew = !existing;
           const base =
             existing && existing.deletedAt === null
-              ? existing
+              ? {
+                  ...createDefaultDailyVitalsRecord(dateKey, now),
+                  ...existing,
+                }
               : createDefaultDailyVitalsRecord(dateKey, now);
+
+          const sessionEntry: FocusSessionEntry = {
+            id: sessionId,
+            completedAt: now,
+            durationMin: safeMinutes,
+            contextKind: context?.contextKind ?? "free",
+            ...(context?.contextId ? { contextId: context.contextId } : {}),
+            contextLabel: (context?.contextLabel || "Tập trung tự do").slice(
+              0,
+              200,
+            ),
+          };
 
           const updated: DailyVitalsRecord = {
             ...base,
             id: dateKey,
             dateKey,
             focusMinutes: base.focusMinutes + safeMinutes,
+            focusSessions: [sessionEntry, ...(base.focusSessions ?? [])].slice(
+              0,
+              60,
+            ),
             updatedAt: now,
             syncStatus: "pending",
             deletedAt: null,
@@ -1133,18 +1225,11 @@ export const routineRepo = {
             baseSnapshot: isNew ? null : toPlainPayload(existing),
             changedFields: isNew
               ? undefined
-              : existing.deletedAt !== null
-                ? ["focusMinutes", "deletedAt"]
-                : ["focusMinutes"],
-            numericDeltas: isNew ? undefined : { focusMinutes: safeMinutes },
+              : ["focusMinutes", "focusSessions", "deletedAt"],
             clientTimestamp: now,
           });
 
-          return {
-            credited: true,
-            minutesAdded: safeMinutes,
-            data: updated,
-          };
+          return { credited: true, minutesAdded: safeMinutes, data: updated };
         },
       );
 
@@ -1155,5 +1240,81 @@ export const routineRepo = {
     } catch (error) {
       handleWriteError(error);
     }
+  },
+
+  /* ==========================================================================
+   * Daily Snapshots & Weekly Reports (Synced Offline-First Store)
+   * ======================================================================== */
+
+  async readDailySnapshots(): Promise<DailySnapshotRecord[]> {
+    return db.dailySnapshots
+      .orderBy("dateKey")
+      .reverse()
+      .filter((r) => r.deletedAt === null)
+      .toArray();
+  },
+
+  async upsertDailySnapshot(
+    snapshot: Omit<DailySnapshotRecord, "updatedAt" | "syncStatus" | "deletedAt" | "hasEverSynced">,
+  ): Promise<DailySnapshotRecord> {
+    const now = nowSynced();
+    const record: DailySnapshotRecord = {
+      ...snapshot,
+      updatedAt: now,
+      syncStatus: "pending",
+      deletedAt: null,
+      hasEverSynced: false,
+    };
+    await db.transaction("rw", [db.dailySnapshots, db.syncOutbox], async () => {
+      const existing = await db.dailySnapshots.get(record.id);
+      await db.dailySnapshots.put(record);
+      await enqueueOutboxOp({
+        entityTable: "dailySnapshots",
+        entityId: record.id,
+        operation: existing ? "UPDATE" : "CREATE",
+        payload: toPlainPayload(record),
+        baseUpdatedAt: existing?.updatedAt ?? null,
+        baseSnapshot: existing ? toPlainPayload(existing) : null,
+        clientTimestamp: now,
+      });
+    });
+    foregroundSyncEngine.scheduleFlush();
+    return record;
+  },
+
+  async readWeeklyReports(): Promise<WeeklyReportRecord[]> {
+    return db.weeklyReports
+      .orderBy("weekKey")
+      .reverse()
+      .filter((r) => r.deletedAt === null)
+      .toArray();
+  },
+
+  async upsertWeeklyReport(
+    report: Omit<WeeklyReportRecord, "updatedAt" | "syncStatus" | "deletedAt" | "hasEverSynced">,
+  ): Promise<WeeklyReportRecord> {
+    const now = nowSynced();
+    const record: WeeklyReportRecord = {
+      ...report,
+      updatedAt: now,
+      syncStatus: "pending",
+      deletedAt: null,
+      hasEverSynced: false,
+    };
+    await db.transaction("rw", [db.weeklyReports, db.syncOutbox], async () => {
+      const existing = await db.weeklyReports.get(record.id);
+      await db.weeklyReports.put(record);
+      await enqueueOutboxOp({
+        entityTable: "weeklyReports",
+        entityId: record.id,
+        operation: existing ? "UPDATE" : "CREATE",
+        payload: toPlainPayload(record),
+        baseUpdatedAt: existing?.updatedAt ?? null,
+        baseSnapshot: existing ? toPlainPayload(existing) : null,
+        clientTimestamp: now,
+      });
+    });
+    foregroundSyncEngine.scheduleFlush();
+    return record;
   },
 };

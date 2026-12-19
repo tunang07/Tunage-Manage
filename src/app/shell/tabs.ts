@@ -14,7 +14,7 @@ export const TABS: readonly TabDefinition[] = [
     label: "Nhịp sống",
     shortLabel: "Nhịp sống",
     ariaLabel: "Chuyển sang mục Nhịp sống",
-    subtitle: "Chi tiêu, sức khỏe và tập trung hằng ngày",
+    subtitle: "Sức khỏe, nhịp sinh học và tập trung hằng ngày",
   },
   {
     id: "schedule",

@@ -80,6 +80,7 @@ interface StoredActivePushRegistrationMeta {
     readonly preClassLeadMinutes: 10 | 15 | 30;
     readonly pomodoroPushEnabled: boolean;
     readonly deadlineAndTuitionAlerts: boolean;
+    readonly healthNudgesEnabled?: boolean;
     readonly weeklySundayDigest: boolean;
     readonly quietHours: {
       readonly enabled: boolean;
@@ -270,7 +271,7 @@ function normalizeNotificationPayload(
           envelope = {
             web_push: 8030,
             notification: {
-              title: "Tanage Personal OS",
+              title: "Tanage",
               body: text.trim().slice(0, 300),
             },
           };
@@ -291,11 +292,11 @@ function normalizeNotificationPayload(
   const title =
     typeof notif?.title === "string" && notif.title.trim().length > 0
       ? notif.title.trim().slice(0, 120)
-      : "Tanage Personal OS";
+      : "Tanage";
   const body =
     typeof notif?.body === "string" && notif.body.trim().length > 0
       ? notif.body.trim().slice(0, 380)
-      : "Bạn có một nhắc lịch cá nhân mới từ Tanage.";
+      : "Bạn có thông báo mới từ Tanage.";
   const lang =
     typeof notif?.lang === "string" && notif.lang.trim().length > 0
       ? notif.lang
@@ -331,7 +332,7 @@ function normalizeNotificationPayload(
   const kind =
     typeof notif?.data?.kind === "string" && notif.data.kind.length > 0
       ? notif.data.kind
-      : "test_bell";
+      : "schedule_reminder";
   const entityId =
     typeof notif?.data?.entityId === "string" && notif.data.entityId.length > 0
       ? notif.data.entityId

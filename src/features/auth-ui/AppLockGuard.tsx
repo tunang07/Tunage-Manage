@@ -8,59 +8,38 @@ import {
   useState,
 } from "react";
 import type { ReactNode } from "react";
-import { Shield } from "lucide-react";
+import { Loader2, Shield } from "lucide-react";
 import { Toaster } from "sonner";
-import { useTheme } from "@/pwa/theme";
 import {
   createAppLockLifecycleController,
-  evaluateInitialBootLock,
   getAppLockConfig,
   lockScreenNow,
   markLiveSessionActive,
   setAppLockConfig,
-  signOutFull,
+  shouldLockScreenNow,
   subscribeAppLockConfig,
 } from "@/auth/appLock";
 import type {
   AppLockConfig,
   AppLockLifecycleController,
-  AuthSession,
   AutoLockTimeoutMin,
-  BootLockEvaluation,
 } from "@/auth/appLock";
+import { cloudAuth, useCloudAuth } from "@/auth/cloud-auth";
+import type { CloudUserProfile } from "@/auth/cloud-auth";
 import { LoginUI } from "@/features/auth-ui/LoginUI";
 import { PostLoginWelcomeOverlay } from "@/features/auth-ui/PostLoginWelcomeOverlay";
-import { useDeviceSettingsStore } from "@/stores/device-settings-store";
-
-/* ============================================================================
- * Layer 1 — Local Device Lock (`AppLockGuard` wrapping `AppShell`)
- *
- * STRICT ARCHITECTURE INVARIANTS:
- * 1. Synchronous 1-shot boot evaluation (`bootEvaluatedRef`) BEFORE first render
- *    so inner UI NEVER flashes before locking.
- * 2. Deferred mount before first unlock (`hasEverUnlockedRef`): when booted in
- *    locked state, `<AppShell />` is NOT mounted and its lazy chunk is NOT
- *    preloaded (keeping Login TTI & CPU minimal).
- * 3. 100% state preservation after first unlock: once unlocked, `<AppShell />`
- *    stays mounted across manual/auto re-locks; the lock UI overlays on top and
- *    applies `aria-hidden` + `inert` to the background tree.
- * 4. Strict separation: `lockNow()` NEVER clears `AuthSession`,
- *    `rememberedIdentifier`, or Cloud cookie; `signOut()` wipes all of them and
- *    calls `POST /api/auth/logout`.
- * 5. Privacy Veil listens strictly to `visibilitychange`, `pagehide`, `focus`,
- *    `pageshow` (NEVER `window.blur`) and honors 90s `filePickerGraceUntil`.
- * ========================================================================== */
+import { unsubscribeCurrentDevicePush } from "@/push/push-manager-client";
+import { useTheme } from "@/pwa/theme";
 
 export interface AppLockContextValue {
   readonly appUnlocked: boolean;
-  readonly session: AuthSession | null;
+  readonly user: CloudUserProfile | null;
   readonly lockConfig: AppLockConfig;
   readonly lockNow: () => void;
   readonly signOut: () => Promise<void>;
   readonly setLockEnabled: (enabled: boolean) => void;
   readonly setTimeoutMin: (timeoutMin: AutoLockTimeoutMin) => void;
   readonly grantFilePickerGrace: (durationMs?: number) => number;
-  readonly updateSessionDisplayName: (displayName: string) => void;
 }
 
 const AppLockContext = createContext<AppLockContextValue | null>(null);
@@ -87,59 +66,50 @@ export function AppLockGuard({
   preloadAppShell,
 }: AppLockGuardProps) {
   const { resolvedTheme } = useTheme();
-  // 1. Synchronous 1-shot boot evaluation BEFORE first render (zero inner UI flash)
-  const bootEvaluatedRef = useRef(false);
-  const bootEvalRef = useRef<BootLockEvaluation | null>(null);
-  if (!bootEvaluatedRef.current) {
-    bootEvaluatedRef.current = true;
-    bootEvalRef.current = evaluateInitialBootLock();
-  }
-  const initialBoot = bootEvalRef.current!;
+  const auth = useCloudAuth();
 
-  // 2. Deferred mount gate before first unlock, 100% state preservation afterward
-  const hasEverUnlockedRef = useRef<boolean>(!initialBoot.shouldBeLocked);
-
-  const [appUnlocked, setAppUnlocked] = useState<boolean>(
-    !initialBoot.shouldBeLocked,
+  const [lockConfig, setLockConfigState] = useState<AppLockConfig>(() =>
+    getAppLockConfig(),
   );
-  const [session, setSession] = useState<AuthSession | null>(
-    initialBoot.session,
-  );
-  const [lockConfig, setLockConfigState] = useState<AppLockConfig>(
-    initialBoot.config,
-  );
+  const [deviceLocked, setDeviceLocked] = useState<boolean>(() => {
+    const cfg = getAppLockConfig();
+    if (!cfg.enabled) return false;
+    return shouldLockScreenNow(cfg.timeoutMin);
+  });
   const [veilActive, setVeilActive] = useState<boolean>(false);
   const [welcomeState, setWelcomeState] = useState<{
     readonly visible: boolean;
     readonly displayName: string;
   }>({ visible: false, displayName: "" });
 
-  const appUnlockedRef = useRef(appUnlocked);
-  appUnlockedRef.current = appUnlocked;
+  const hasEverUnlockedRef = useRef<boolean>(false);
+  const preloadedRef = useRef<boolean>(false);
+
+  const isAuthenticatedAndUnlocked =
+    auth.phase === "authenticated" && !deviceLocked;
+
+  const isUnlockedRef = useRef(isAuthenticatedAndUnlocked);
+  isUnlockedRef.current = isAuthenticatedAndUnlocked;
 
   const lockConfigRef = useRef(lockConfig);
   lockConfigRef.current = lockConfig;
 
-  // Preload lazy AppShell chunk ONLY if session is already unlocked at boot
-  const preloadedRef = useRef(false);
+  // Bootstrap Cloudflare D1 session on mount
   useEffect(() => {
-    if (appUnlocked && !preloadedRef.current) {
-      preloadedRef.current = true;
-      preloadAppShell?.();
-    }
-  }, [appUnlocked, preloadAppShell]);
+    void cloudAuth.bootstrap();
+  }, []);
 
-  // Sync displayName from unlocked session to device settings store if set
   useEffect(() => {
-    if (session?.displayName) {
-      const currentName = useDeviceSettingsStore.getState().displayName;
-      if (!currentName || currentName === "Bạn") {
-        useDeviceSettingsStore.getState().setDisplayName(session.displayName);
+    if (isAuthenticatedAndUnlocked) {
+      hasEverUnlockedRef.current = true;
+      markLiveSessionActive();
+      if (!preloadedRef.current) {
+        preloadedRef.current = true;
+        preloadAppShell?.();
       }
     }
-  }, [session?.displayName]);
+  }, [isAuthenticatedAndUnlocked, preloadAppShell]);
 
-  // Subscribe to config changes
   useEffect(() => {
     return subscribeAppLockConfig(() => {
       setLockConfigState(getAppLockConfig());
@@ -150,11 +120,15 @@ export function AppLockGuard({
   const lifecycleRef = useRef<AppLockLifecycleController | null>(null);
   if (lifecycleRef.current === null) {
     lifecycleRef.current = createAppLockLifecycleController({
-      isUnlocked: () => appUnlockedRef.current,
+      isUnlocked: () => isUnlockedRef.current,
       getConfig: () => lockConfigRef.current,
-      onVeilChange: (active) => setVeilActive(active),
+      onVeilChange: (active) => {
+        if (lockConfigRef.current.enabled) {
+          setVeilActive(active);
+        }
+      },
       onLockRequired: () => {
-        setAppUnlocked(false);
+        setDeviceLocked(true);
         setVeilActive(false);
       },
     });
@@ -168,47 +142,47 @@ export function AppLockGuard({
   }, []);
 
   const handleUnlockSuccess = useCallback(
-    (nextSession: AuthSession) => {
+    (user: CloudUserProfile) => {
       markLiveSessionActive();
       hasEverUnlockedRef.current = true;
       if (!preloadedRef.current) {
         preloadedRef.current = true;
         preloadAppShell?.();
       }
-      setSession(nextSession);
+      setDeviceLocked(false);
       setVeilActive(false);
-      setAppUnlocked(true);
       setWelcomeState({
         visible: true,
-        displayName: nextSession.displayName,
+        displayName: user.displayName,
       });
     },
     [preloadAppShell],
   );
 
-  // Screen Lock ONLY — preserves AuthSession, rememberedIdentifier & Cloud Cookie!
   const lockNow = useCallback(() => {
     lockScreenNow();
     setVeilActive(false);
-    setWelcomeState((prev) =>
-      prev.visible ? { ...prev, visible: false } : prev,
-    );
-    setAppUnlocked(false);
+    setDeviceLocked(true);
   }, []);
 
-  // Full Sign Out — wipes sessions in both storages, rememberedIdentifier, marker & Cloud Cookie!
   const signOut = useCallback(async () => {
-    await signOutFull();
+    // Unsubscribe current device Web Push BEFORE clearing session cookie
+    await unsubscribeCurrentDevicePush({ timeoutMs: 3_000 }).catch(
+      () => undefined,
+    );
+    await cloudAuth.logout();
     hasEverUnlockedRef.current = false;
-    setSession(null);
+    setDeviceLocked(false);
     setVeilActive(false);
     setWelcomeState({ visible: false, displayName: "" });
-    setAppUnlocked(false);
   }, []);
 
   const setLockEnabled = useCallback((enabled: boolean) => {
     const updated = setAppLockConfig({ enabled });
     setLockConfigState(updated);
+    if (!enabled) {
+      setDeviceLocked(false);
+    }
   }, []);
 
   const setTimeoutMin = useCallback((timeoutMin: AutoLockTimeoutMin) => {
@@ -220,20 +194,6 @@ export function AppLockGuard({
     return lifecycleRef.current!.grantFilePickerGrace(durationMs);
   }, []);
 
-  const updateSessionDisplayName = useCallback((displayName: string) => {
-    setSession((prev) =>
-      prev ? { ...prev, displayName: displayName.trim() || prev.displayName } : prev,
-    );
-  }, []);
-
-  const handleFactoryResetComplete = useCallback(() => {
-    hasEverUnlockedRef.current = false;
-    setSession(null);
-    setVeilActive(false);
-    setWelcomeState({ visible: false, displayName: "" });
-    setAppUnlocked(false);
-  }, []);
-
   const handleWelcomeComplete = useCallback(() => {
     setWelcomeState((prev) =>
       prev.visible ? { ...prev, visible: false } : prev,
@@ -242,36 +202,49 @@ export function AppLockGuard({
 
   const contextValue = useMemo<AppLockContextValue>(
     () => ({
-      appUnlocked,
-      session,
+      appUnlocked: isAuthenticatedAndUnlocked,
+      user: auth.user,
       lockConfig,
       lockNow,
       signOut,
       setLockEnabled,
       setTimeoutMin,
       grantFilePickerGrace,
-      updateSessionDisplayName,
     }),
     [
-      appUnlocked,
+      auth.user,
       grantFilePickerGrace,
+      isAuthenticatedAndUnlocked,
       lockConfig,
       lockNow,
-      session,
       setLockEnabled,
       setTimeoutMin,
       signOut,
-      updateSessionDisplayName,
     ],
   );
 
-  // Defer mounting AppShell before first unlock; KEEP mounted across subsequent locks!
-  const shouldMountApp = appUnlocked || hasEverUnlockedRef.current;
-  const isLockedOverlayVisible = !appUnlocked;
-  const isBackgroundInert = isLockedOverlayVisible || veilActive;
+  const shouldMountApp =
+    auth.phase === "authenticated" &&
+    (isAuthenticatedAndUnlocked || hasEverUnlockedRef.current);
+
+  const showAuthScreen =
+    auth.phase === "unauthenticated" ||
+    auth.phase === "pending_approval" ||
+    auth.phase === "revoked" ||
+    (auth.phase === "authenticated" && deviceLocked);
+
+  const isBackgroundInert = showAuthScreen || veilActive;
 
   return (
     <AppLockContext.Provider value={contextValue}>
+      {auth.phase === "booting" && !shouldMountApp && (
+        <div className="flex h-[100dvh] w-full justify-center bg-stage">
+          <div className="flex h-full w-full max-w-[430px] flex-col items-center justify-center gap-3 bg-canvas text-text-main">
+            <Loader2 className="h-6 w-6 animate-spin text-primary dark:text-accent-lime" />
+          </div>
+        </div>
+      )}
+
       {shouldMountApp && (
         <div
           id="tanage-protected-app-root"
@@ -283,37 +256,27 @@ export function AppLockGuard({
         </div>
       )}
 
-      {/* Lock / Login Overlay (mounted on top of preserved AppShell once ever unlocked) */}
-      {isLockedOverlayVisible && (
+      {showAuthScreen && (
         <div className="fixed inset-0 z-80 h-full w-full">
           <LoginUI
-            isReunlockMode={hasEverUnlockedRef.current && session !== null}
+            isReunlockMode={auth.phase === "authenticated" && deviceLocked}
             onUnlockSuccess={handleUnlockSuccess}
-            onFactoryResetComplete={handleFactoryResetComplete}
           />
         </div>
       )}
 
-      {/* Privacy Veil (App Switcher anti-shoulder-surfing screen) */}
-      {veilActive && appUnlocked && (
+      {veilActive && isAuthenticatedAndUnlocked && (
         <div
           role="presentation"
-          aria-label="Màn mờ bảo vệ riêng tư Tanage"
           className="fixed inset-0 z-85 flex flex-col items-center justify-center bg-canvas/94 backdrop-blur-2xl"
         >
-          <div className="flex h-16 w-16 items-center justify-center rounded-[22px] border border-accent-lime/55 bg-primary text-accent-lime shadow-2xl">
-            <Shield className="h-8 w-8" aria-hidden="true" />
+          <div className="flex h-14 w-14 items-center justify-center rounded-[20px] border border-accent-lime/55 bg-primary text-accent-lime shadow-xl">
+            <Shield className="h-7 w-7" aria-hidden="true" />
           </div>
-          <p className="mt-3 text-sm font-extrabold tracking-tight text-text-main">
-            Tanage
-          </p>
-          <p className="mt-0.5 text-xs font-medium text-text-muted">
-            Nội dung được bảo vệ riêng tư
-          </p>
+          <p className="mt-3 text-sm font-extrabold text-text-main">Tanage</p>
         </div>
       )}
 
-      {/* Post-Login 60fps GPU Welcome Transition */}
       <PostLoginWelcomeOverlay
         visible={welcomeState.visible}
         displayName={welcomeState.displayName}

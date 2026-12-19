@@ -3,7 +3,6 @@ import type {
   AcademicSubtask,
   CourseScheduleItem,
   DailyVitals,
-  ExpenseItem,
   FlashcardItem,
   GradeSimPreset,
   PomodoroStatus,
@@ -16,24 +15,40 @@ import type {
   TutoringSessionStatus,
 } from "../../shared/contracts";
 
-export { CODE_TECH_TAGS, EXPENSE_CATEGORIES } from "../../shared/contracts";
+export {
+  CODE_TECH_TAGS,
+  FOCUS_CONTEXT_KINDS,
+  HYDRATION_DRINK_TYPES,
+  SLEEP_FEELINGS,
+  SLEEP_LATE_REASONS,
+  WORKOUT_ACTIVITY_TYPES,
+  WORKOUT_INTENSITIES,
+} from "../../shared/contracts";
 
 export type {
   AcademicDeadlineItem,
   AcademicSubtask,
   CodeTechTag,
   CourseScheduleItem,
+  DailySnapshotItem,
   DailyVitals,
   DayOfWeek,
-  ExpenseItem,
   FlashcardItem,
   FlashcardReviewBox,
+  FocusBreakdownBucket,
+  FocusContextKind,
+  FocusSessionEntry,
   GradeSimPreset,
+  HydrationDrinkType,
+  HydrationLogEntry,
   LessonLogEntry,
+  PillarScores,
   PillarTabId,
   PomodoroStatus,
   ReadingLinkItem,
   SkillTrackItem,
+  SleepFeeling,
+  SleepLateReason,
   SnippetBugItem,
   TimeBlockCategory,
   TimeBlockItem,
@@ -44,6 +59,10 @@ export type {
   TutoringSessionMode,
   TutoringSessionStatus,
   UnderstandingLevel,
+  WeeklyReportItem,
+  WorkoutActivityType,
+  WorkoutIntensity,
+  WorkoutLogEntry,
 } from "../../shared/contracts";
 
 /* ============================================================================
@@ -70,14 +89,6 @@ export interface UISettings {
 }
 
 export type UndoOperation =
-  | {
-      readonly kind: "add_expense";
-      readonly expenseId: string;
-    }
-  | {
-      readonly kind: "delete_expense";
-      readonly expense: ExpenseItem;
-    }
   | {
       readonly kind: "add_time_block";
       readonly blockId: string;
@@ -175,7 +186,6 @@ export interface UndoLedgerEntry {
 export interface TanageStoreState {
   readonly version: 2;
   readonly timeBlocks: readonly TimeBlockItem[];
-  readonly expenses: readonly ExpenseItem[];
   readonly vitalsByDate: Record<string, DailyVitals>;
   readonly pomodoro: PomodoroState;
   readonly courses: readonly CourseScheduleItem[];
@@ -191,7 +201,7 @@ export interface TanageStoreState {
   readonly undoLedger: readonly UndoLedgerEntry[];
 }
 
-export type QuickCaptureMode = "expense" | "schedule" | "academic" | "tutoring";
+export type QuickCaptureMode = "schedule" | "academic" | "tutoring";
 
 export interface UndoResult {
   readonly ok: boolean;

@@ -9,11 +9,14 @@ export const tanageKeys = {
     timeBlocksByDate: (dateKey: string) =>
       ["tanage", "routine", "timeBlocks", dateKey] as const,
     allTimeBlocks: () => ["tanage", "routine", "timeBlocks", "all"] as const,
-    expensesByMonth: (monthKey: string) =>
-      ["tanage", "routine", "expenses", "month", monthKey] as const,
-    allExpenses: () => ["tanage", "routine", "expenses", "all"] as const,
     vitals: (dateKey: string) =>
       ["tanage", "routine", "vitals", dateKey] as const,
+    allVitals: () => ["tanage", "routine", "vitals", "all"] as const,
+  },
+  analytics: {
+    all: ["tanage", "analytics"] as const,
+    snapshots: () => ["tanage", "analytics", "snapshots"] as const,
+    weeklyReports: () => ["tanage", "analytics", "weeklyReports"] as const,
   },
   academics: {
     all: ["tanage", "academics"] as const,
@@ -59,9 +62,11 @@ export function tableToDomainQueryKey(
 ): readonly string[] {
   switch (table) {
     case "timeBlocks":
-    case "expenses":
     case "dailyVitals":
       return tanageKeys.routine.all;
+    case "dailySnapshots":
+    case "weeklyReports":
+      return tanageKeys.analytics.all;
     case "courses":
     case "deadlines":
     case "gradeSimPresets":

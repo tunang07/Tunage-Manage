@@ -2,8 +2,8 @@ import { and, eq, inArray } from "drizzle-orm";
 import {
   AcademicDeadlineRecordSchema,
   CourseScheduleRecordSchema,
+  DailySnapshotRecordSchema,
   DailyVitalsRecordSchema,
-  ExpenseRecordSchema,
   FlashcardRecordSchema,
   GradeSimPresetRecordSchema,
   MediaAttachmentRecordSchema,
@@ -13,15 +13,16 @@ import {
   TimeBlockRecordSchema,
   TutoringClassRecordSchema,
   TutoringSessionRecordSchema,
+  WeeklyReportRecordSchema,
   normalizeDailyVitalsId,
 } from "../../shared/contracts";
 import type {
   AcademicDeadlineRecord,
   CourseScheduleRecord,
+  DailySnapshotRecord,
   DailyVitalsRecord,
   DomainTableRecordMap,
   EntityTableName,
-  ExpenseRecord,
   FlashcardRecord,
   GradeSimPresetRecord,
   MediaAttachmentRecord,
@@ -32,12 +33,13 @@ import type {
   TimeBlockRecord,
   TutoringClassRecord,
   TutoringSessionRecord,
+  WeeklyReportRecord,
 } from "../../shared/contracts";
 import {
   courses,
+  dailySnapshots,
   dailyVitals,
   deadlines,
-  expenses,
   flashcards,
   gradeSimPresets,
   mediaAttachments,
@@ -47,6 +49,7 @@ import {
   timeBlocks,
   tutoringClasses,
   tutoringSessions,
+  weeklyReports,
 } from "./schema";
 import type { TanagePgDatabase } from "./schema";
 
@@ -61,7 +64,6 @@ export const PARENT_MODULE_BY_ENTITY_TABLE: Readonly<
   tutoringSessions: "tutoring_session",
   courses: "academic_course",
   deadlines: "academic_deadline",
-  expenses: "routine_expense",
   snippets: "codelab_snippet",
 };
 
@@ -72,7 +74,6 @@ export const ENTITY_TABLE_BY_PARENT_MODULE: Readonly<
   tutoring_session: "tutoringSessions",
   academic_course: "courses",
   academic_deadline: "deadlines",
-  routine_expense: "expenses",
   codelab_snippet: "snippets",
 };
 
@@ -218,85 +219,6 @@ const timeBlocksCodec: DomainTableCodec<
   },
 };
 
-type ExpenseRow = typeof expenses.$inferSelect;
-type ExpenseInsert = typeof expenses.$inferInsert;
-
-const expensesCodec: DomainTableCodec<"expenses", ExpenseRow, ExpenseInsert> = {
-  entityTable: "expenses",
-  allowSyncCreate: true,
-  toDbRow(userId, entity) {
-    return {
-      userId,
-      id: entity.id,
-      dateKey: entity.dateKey,
-      monthKey: entity.monthKey,
-      amount: entity.amount,
-      category: entity.category,
-      note: entity.note,
-      createdAt: entity.createdAt,
-      updatedAt: entity.updatedAt,
-      deletedAt: entity.deletedAt,
-    };
-  },
-  fromDbRow(row): ExpenseRecord {
-    return ExpenseRecordSchema.parse({
-      id: row.id,
-      dateKey: row.dateKey,
-      monthKey: row.monthKey,
-      amount: Number(row.amount),
-      category: row.category,
-      note: row.note,
-      createdAt: Number(row.createdAt),
-      updatedAt: Number(row.updatedAt),
-      syncStatus: "synced",
-      deletedAt: row.deletedAt === null ? null : Number(row.deletedAt),
-    });
-  },
-  async selectById(db, userId, entityId) {
-    const rows = await db
-      .select()
-      .from(expenses)
-      .where(and(eq(expenses.userId, userId), eq(expenses.id, entityId)))
-      .limit(1);
-    return rows[0] ? this.fromDbRow(rows[0]) : null;
-  },
-  async listByIds(db, userId, entityIds) {
-    const ids = dedupeIds(entityIds);
-    if (ids.length === 0) return new Map();
-    const rows = await db
-      .select()
-      .from(expenses)
-      .where(and(eq(expenses.userId, userId), inArray(expenses.id, ids)));
-    return indexById(rows.map((r) => this.fromDbRow(r)));
-  },
-  async listAllForUser(db, userId) {
-    const rows = await db
-      .select()
-      .from(expenses)
-      .where(eq(expenses.userId, userId));
-    return rows.map((r) => this.fromDbRow(r));
-  },
-  async upsertRow(db, userId, entity) {
-    const row = this.toDbRow(userId, entity);
-    await db
-      .insert(expenses)
-      .values(row)
-      .onConflictDoUpdate({
-        target: [expenses.userId, expenses.id],
-        set: {
-          dateKey: row.dateKey,
-          monthKey: row.monthKey,
-          amount: row.amount,
-          category: row.category,
-          note: row.note,
-          createdAt: row.createdAt,
-          updatedAt: row.updatedAt,
-          deletedAt: row.deletedAt,
-        },
-      });
-  },
-};
-
 type DailyVitalsRow = typeof dailyVitals.$inferSelect;
 type DailyVitalsInsert = typeof dailyVitals.$inferInsert;
 
@@ -317,14 +239,14 @@ const dailyVitalsCodec: DomainTableCodec<
       workoutDone: entity.workoutDone,
       focusMinutes: entity.focusMinutes,
       streakDays: entity.streakDays,
-      dailyBudget: entity.dailyBudget,
-      monthlyBudget: entity.monthlyBudget,
+      payloadJson: entity as unknown as Record<string, unknown>,
       updatedAt: entity.updatedAt,
       deletedAt: entity.deletedAt,
     };
   },
   fromDbRow(row): DailyVitalsRecord {
     return DailyVitalsRecordSchema.parse({
+      ...(row.payloadJson ?? {}),
       id: row.id,
       dateKey: row.dateKey,
       waterMl: row.waterMl,
@@ -332,8 +254,6 @@ const dailyVitalsCodec: DomainTableCodec<
       workoutDone: row.workoutDone,
       focusMinutes: row.focusMinutes,
       streakDays: row.streakDays,
-      dailyBudget: Number(row.dailyBudget),
-      monthlyBudget: Number(row.monthlyBudget),
       updatedAt: Number(row.updatedAt),
       syncStatus: "synced",
       deletedAt: row.deletedAt === null ? null : Number(row.deletedAt),
@@ -379,8 +299,160 @@ const dailyVitalsCodec: DomainTableCodec<
           workoutDone: row.workoutDone,
           focusMinutes: row.focusMinutes,
           streakDays: row.streakDays,
-          dailyBudget: row.dailyBudget,
-          monthlyBudget: row.monthlyBudget,
+          payloadJson: row.payloadJson,
+          updatedAt: row.updatedAt,
+          deletedAt: row.deletedAt,
+        },
+      });
+  },
+};
+
+type DailySnapshotRow = typeof dailySnapshots.$inferSelect;
+type DailySnapshotInsert = typeof dailySnapshots.$inferInsert;
+
+const dailySnapshotsCodec: DomainTableCodec<
+  "dailySnapshots",
+  DailySnapshotRow,
+  DailySnapshotInsert
+> = {
+  entityTable: "dailySnapshots",
+  allowSyncCreate: true,
+  toDbRow(userId, entity) {
+    return {
+      userId,
+      id: entity.id,
+      dateKey: entity.dateKey,
+      weekKey: entity.weekKey,
+      payloadJson: entity as unknown as Record<string, unknown>,
+      updatedAt: entity.updatedAt,
+      deletedAt: entity.deletedAt,
+    };
+  },
+  fromDbRow(row): DailySnapshotRecord {
+    return DailySnapshotRecordSchema.parse({
+      ...(row.payloadJson ?? {}),
+      id: row.id,
+      dateKey: row.dateKey,
+      weekKey: row.weekKey,
+      updatedAt: Number(row.updatedAt),
+      syncStatus: "synced",
+      deletedAt: row.deletedAt === null ? null : Number(row.deletedAt),
+    });
+  },
+  async selectById(db, userId, entityId) {
+    const rows = await db
+      .select()
+      .from(dailySnapshots)
+      .where(
+        and(eq(dailySnapshots.userId, userId), eq(dailySnapshots.id, entityId)),
+      )
+      .limit(1);
+    return rows[0] ? this.fromDbRow(rows[0]) : null;
+  },
+  async listByIds(db, userId, entityIds) {
+    const ids = dedupeIds(entityIds);
+    if (ids.length === 0) return new Map();
+    const rows = await db
+      .select()
+      .from(dailySnapshots)
+      .where(
+        and(eq(dailySnapshots.userId, userId), inArray(dailySnapshots.id, ids)),
+      );
+    return indexById(rows.map((r) => this.fromDbRow(r)));
+  },
+  async listAllForUser(db, userId) {
+    const rows = await db
+      .select()
+      .from(dailySnapshots)
+      .where(eq(dailySnapshots.userId, userId));
+    return rows.map((r) => this.fromDbRow(r));
+  },
+  async upsertRow(db, userId, entity) {
+    const row = this.toDbRow(userId, entity);
+    await db
+      .insert(dailySnapshots)
+      .values(row)
+      .onConflictDoUpdate({
+        target: [dailySnapshots.userId, dailySnapshots.id],
+        set: {
+          dateKey: row.dateKey,
+          weekKey: row.weekKey,
+          payloadJson: row.payloadJson,
+          updatedAt: row.updatedAt,
+          deletedAt: row.deletedAt,
+        },
+      });
+  },
+};
+
+type WeeklyReportRow = typeof weeklyReports.$inferSelect;
+type WeeklyReportInsert = typeof weeklyReports.$inferInsert;
+
+const weeklyReportsCodec: DomainTableCodec<
+  "weeklyReports",
+  WeeklyReportRow,
+  WeeklyReportInsert
+> = {
+  entityTable: "weeklyReports",
+  allowSyncCreate: true,
+  toDbRow(userId, entity) {
+    return {
+      userId,
+      id: entity.id,
+      weekKey: entity.weekKey,
+      payloadJson: entity as unknown as Record<string, unknown>,
+      updatedAt: entity.updatedAt,
+      deletedAt: entity.deletedAt,
+    };
+  },
+  fromDbRow(row): WeeklyReportRecord {
+    return WeeklyReportRecordSchema.parse({
+      ...(row.payloadJson ?? {}),
+      id: row.id,
+      weekKey: row.weekKey,
+      updatedAt: Number(row.updatedAt),
+      syncStatus: "synced",
+      deletedAt: row.deletedAt === null ? null : Number(row.deletedAt),
+    });
+  },
+  async selectById(db, userId, entityId) {
+    const rows = await db
+      .select()
+      .from(weeklyReports)
+      .where(
+        and(eq(weeklyReports.userId, userId), eq(weeklyReports.id, entityId)),
+      )
+      .limit(1);
+    return rows[0] ? this.fromDbRow(rows[0]) : null;
+  },
+  async listByIds(db, userId, entityIds) {
+    const ids = dedupeIds(entityIds);
+    if (ids.length === 0) return new Map();
+    const rows = await db
+      .select()
+      .from(weeklyReports)
+      .where(
+        and(eq(weeklyReports.userId, userId), inArray(weeklyReports.id, ids)),
+      );
+    return indexById(rows.map((r) => this.fromDbRow(r)));
+  },
+  async listAllForUser(db, userId) {
+    const rows = await db
+      .select()
+      .from(weeklyReports)
+      .where(eq(weeklyReports.userId, userId));
+    return rows.map((r) => this.fromDbRow(r));
+  },
+  async upsertRow(db, userId, entity) {
+    const row = this.toDbRow(userId, entity);
+    await db
+      .insert(weeklyReports)
+      .values(row)
+      .onConflictDoUpdate({
+        target: [weeklyReports.userId, weeklyReports.id],
+        set: {
+          weekKey: row.weekKey,
+          payloadJson: row.payloadJson,
           updatedAt: row.updatedAt,
           deletedAt: row.deletedAt,
         },
@@ -1349,8 +1421,9 @@ const mediaAttachmentsCodec: DomainTableCodec<
 
 export const DOMAIN_TABLE_CODECS = {
   timeBlocks: timeBlocksCodec,
-  expenses: expensesCodec,
   dailyVitals: dailyVitalsCodec,
+  dailySnapshots: dailySnapshotsCodec,
+  weeklyReports: weeklyReportsCodec,
   courses: coursesCodec,
   deadlines: deadlinesCodec,
   gradeSimPresets: gradeSimPresetsCodec,

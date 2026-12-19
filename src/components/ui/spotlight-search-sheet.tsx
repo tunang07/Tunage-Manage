@@ -41,10 +41,7 @@ import {
 } from "@/lib/tutoring-schedule";
 import { useVietnamClock } from "@/pwa/useVietnamClock";
 import { useAcademicsOverviewQuery } from "@/queries/use-academics-queries";
-import {
-  useAllExpensesQuery,
-  useAllTimeBlocksQuery,
-} from "@/queries/use-routine-queries";
+import { useAllTimeBlocksQuery } from "@/queries/use-routine-queries";
 import { useTutoringOverviewQuery } from "@/queries/use-tutoring-queries";
 import { useUIShellStore } from "@/stores/ui-shell-store";
 import type { DeepLinkEntityKind } from "@/stores/ui-shell-store";
@@ -85,8 +82,7 @@ type SpotlightGroupId =
   | "tutoring_classes"
   | "tutoring_sessions"
   | "academics"
-  | "schedule"
-  | "expenses";
+  | "schedule";
 
 interface SpotlightResultGroup {
   readonly id: SpotlightGroupId;
@@ -313,7 +309,6 @@ const SpotlightSearchResults = memo(function SpotlightSearchResults({
 }: SpotlightSearchResultsProps) {
   const deferredQuery = useDeferredValue(query);
   const timeBlocksQuery = useAllTimeBlocksQuery(true);
-  const expensesQuery = useAllExpensesQuery(true);
   const academicsQuery = useAcademicsOverviewQuery();
   const tutoringQuery = useTutoringOverviewQuery();
 
@@ -324,7 +319,6 @@ const SpotlightSearchResults = memo(function SpotlightSearchResults({
   >({});
 
   const timeBlocks = timeBlocksQuery.data ?? [];
-  const expenses = expensesQuery.data ?? [];
   const courses = academicsQuery.data?.courses ?? [];
   const deadlines = academicsQuery.data?.deadlines ?? [];
   const tutoringClasses = tutoringQuery.data?.tutoringClasses ?? [];
@@ -348,7 +342,6 @@ const SpotlightSearchResults = memo(function SpotlightSearchResults({
     const tutoringSessionItems: SpotlightSearchResult[] = [];
     const academicItems: SpotlightSearchResult[] = [];
     const scheduleItems: SpotlightSearchResult[] = [];
-    const expenseItems: SpotlightSearchResult[] = [];
 
     // 1. Tutoring: Classes & Current-Week Remaining Sessions (Today -> Sunday ONLY)
     if (
@@ -532,29 +525,6 @@ const SpotlightSearchResults = memo(function SpotlightSearchResults({
           });
         }
       }
-
-      const sortedExpenses = expenses
-        .filter((exp) =>
-          activeFilter === "today" ? exp.dateKey === today : true,
-        )
-        .slice()
-        .sort((a, b) => b.createdAt - a.createdAt);
-
-      for (const exp of sortedExpenses) {
-        if (matches(`${exp.note} ${exp.category} ${exp.amount}`)) {
-          expenseItems.push({
-            id: `res-exp-${exp.id}`,
-            tab: "routine",
-            dateKey: exp.dateKey,
-            entityKind: "expense",
-            entityId: exp.id,
-            title: `${exp.note} (${formatVnd(exp.amount)})`,
-            subtitle: `${exp.category} · ${formatDateKeyShortVN(exp.dateKey)}`,
-            badge: "Chi tiêu",
-            badgeTone: "gold",
-          });
-        }
-      }
     }
 
     const groups: SpotlightResultGroup[] = [
@@ -583,12 +553,6 @@ const SpotlightSearchResults = memo(function SpotlightSearchResults({
         defaultLimit: 4,
         items: scheduleItems.slice(0, MAX_ITEMS_PER_EXPANDED_GROUP),
       },
-      {
-        id: "expenses",
-        label: "Chi tiêu",
-        defaultLimit: 3,
-        items: expenseItems.slice(0, MAX_ITEMS_PER_EXPANDED_GROUP),
-      },
     ];
 
     return groups.filter((g) => g.items.length > 0);
@@ -597,7 +561,6 @@ const SpotlightSearchResults = memo(function SpotlightSearchResults({
     courses,
     deadlines,
     deferredQuery,
-    expenses,
     timeBlocks,
     today,
     tutoringClasses,
@@ -637,7 +600,7 @@ const SpotlightSearchResults = memo(function SpotlightSearchResults({
             Chưa có kết quả phù hợp
           </p>
           <p className="mt-1 text-[13px] text-text-muted">
-            Thử nhập tên môn học, học viên, lịch trình hoặc khoản chi tiêu.
+            Thử nhập tên môn học, học viên hoặc lịch trình.
           </p>
         </div>
       ) : (
@@ -868,7 +831,7 @@ export const SpotlightSearchSheet = forwardRef<
               readOnly={!open}
               tabIndex={open ? 0 : -1}
               aria-hidden={!open}
-              placeholder="Tìm lịch, môn học, học viên, chi tiêu..."
+              placeholder="Tìm lịch, môn học, học viên..."
               className="w-full min-w-0 bg-transparent text-base text-text-main placeholder:text-text-muted/65 focus:outline-none"
             />
             {query.length > 0 && open && (

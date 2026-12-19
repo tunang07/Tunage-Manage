@@ -10,9 +10,9 @@ import {
 import type {
   AcademicDeadlineRecord,
   CourseScheduleRecord,
+  DailySnapshotRecord,
   DailyVitalsRecord,
   EntityTableName,
-  ExpenseRecord,
   FlashcardRecord,
   GradeSimPresetRecord,
   MediaAttachmentRecord,
@@ -23,6 +23,7 @@ import type {
   TimeBlockRecord,
   TutoringClassRecord,
   TutoringSessionRecord,
+  WeeklyReportRecord,
 } from "@/db/tanage-db";
 import { getTodayDateKeyVN } from "@/lib/date-vn";
 import { purgeAllMediaRuntimeCaches } from "@/media/media-abort-registry";
@@ -45,7 +46,6 @@ export interface VaultSafeDisplaySettings {
 
 export interface VaultTablesPayload {
   readonly timeBlocks: readonly TimeBlockRecord[];
-  readonly expenses: readonly ExpenseRecord[];
   readonly dailyVitals: readonly DailyVitalsRecord[];
   readonly courses: readonly CourseScheduleRecord[];
   readonly deadlines: readonly AcademicDeadlineRecord[];
@@ -57,6 +57,8 @@ export interface VaultTablesPayload {
   readonly tutoringClasses: readonly TutoringClassRecord[];
   readonly tutoringSessions: readonly TutoringSessionRecord[];
   readonly mediaAttachments?: readonly MediaAttachmentRecord[];
+  readonly dailySnapshots?: readonly DailySnapshotRecord[];
+  readonly weeklyReports?: readonly WeeklyReportRecord[];
 }
 
 export interface VaultBackupEnvelope {
@@ -121,7 +123,6 @@ export async function buildVaultBackupEnvelope(): Promise<{
 }> {
   const [
     timeBlocks,
-    expenses,
     dailyVitals,
     courses,
     deadlines,
@@ -133,6 +134,8 @@ export async function buildVaultBackupEnvelope(): Promise<{
     tutoringClasses,
     tutoringSessions,
     readyMediaAttachments,
+    dailySnapshots,
+    weeklyReports,
     pendingBlobsCount,
   ] = await db.transaction(
     "r",
@@ -140,7 +143,6 @@ export async function buildVaultBackupEnvelope(): Promise<{
     async () =>
       Promise.all([
         db.timeBlocks.toArray(),
-        db.expenses.toArray(),
         db.dailyVitals.toArray(),
         db.courses.toArray(),
         db.deadlines.toArray(),
@@ -154,6 +156,8 @@ export async function buildVaultBackupEnvelope(): Promise<{
         db.mediaAttachments
           .filter((row) => row.status === "ready" && row.deletedAt === null)
           .toArray(),
+        db.dailySnapshots.toArray(),
+        db.weeklyReports.toArray(),
         db.pendingBlobs.count(),
       ]),
   );
@@ -167,7 +171,6 @@ export async function buildVaultBackupEnvelope(): Promise<{
 
   const tables: VaultTablesPayload = {
     timeBlocks,
-    expenses,
     dailyVitals,
     courses,
     deadlines,
@@ -179,11 +182,12 @@ export async function buildVaultBackupEnvelope(): Promise<{
     tutoringClasses,
     tutoringSessions,
     mediaAttachments: readyMediaAttachments,
+    dailySnapshots,
+    weeklyReports,
   };
 
   const recordCount =
     timeBlocks.length +
-    expenses.length +
     dailyVitals.length +
     courses.length +
     deadlines.length +
@@ -194,7 +198,9 @@ export async function buildVaultBackupEnvelope(): Promise<{
     readingLinks.length +
     tutoringClasses.length +
     tutoringSessions.length +
-    readyMediaAttachments.length;
+    readyMediaAttachments.length +
+    dailySnapshots.length +
+    weeklyReports.length;
 
   const envelope: VaultBackupEnvelope = {
     magic: VAULT_BACKUP_MAGIC,
@@ -318,13 +324,14 @@ function validateTableRecordShape(
         return `Bảng "timeBlocks" dòng #${index + 1} thiếu khóa chỉ mục dateKey hoặc order.`;
       }
       break;
-    case "expenses":
-      if (
-        !hasValidStringField(rec, "dateKey") ||
-        !hasValidStringField(rec, "monthKey") ||
-        !hasValidNumberField(rec, "createdAt")
-      ) {
-        return `Bảng "expenses" dòng #${index + 1} thiếu khóa chỉ mục dateKey, monthKey hoặc createdAt.`;
+    case "dailySnapshots":
+      if (!hasValidStringField(rec, "dateKey") || !hasValidStringField(rec, "weekKey")) {
+        return `Bảng "dailySnapshots" dòng #${index + 1} thiếu dateKey hoặc weekKey.`;
+      }
+      break;
+    case "weeklyReports":
+      if (!hasValidStringField(rec, "weekKey")) {
+        return `Bảng "weeklyReports" dòng #${index + 1} thiếu weekKey.`;
       }
       break;
     case "dailyVitals":
@@ -476,7 +483,9 @@ export function validateAndParseVaultBackupJson(
 
   for (const tableName of DOMAIN_TABLE_NAMES) {
     if (
-      tableName === "mediaAttachments" &&
+      (tableName === "mediaAttachments" ||
+        tableName === "dailySnapshots" ||
+        tableName === "weeklyReports") &&
       normalizedTablesObj[tableName] === undefined
     ) {
       normalizedTablesObj[tableName] = [];

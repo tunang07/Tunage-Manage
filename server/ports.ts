@@ -9,13 +9,13 @@ import type {
   ConfirmUploadResponse,
   CourseScheduleRecord,
   CreateAllowlistInviteRequest,
+  DailySnapshotRecord,
   DailyVitalsRecord,
   DeclarativeWebPushPayload,
   DeleteMediaResponse,
   DomainTableRecordMap,
   DownloadUrlResponse,
   EntityTableName,
-  ExpenseRecord,
   FlashcardRecord,
   GradeSimPresetRecord,
   HealthLiveResponse,
@@ -42,6 +42,7 @@ import type {
   TutoringClassRecord,
   TutoringSessionRecord,
   WebAuthnClientInfo,
+  WeeklyReportRecord,
 } from "../shared/contracts";
 
 /* ============================================================================
@@ -76,7 +77,6 @@ export interface UserVaultSnapshot {
   readonly userId: string;
   readonly serverCursor: number;
   readonly timeBlocks: readonly TimeBlockRecord[];
-  readonly expenses: readonly ExpenseRecord[];
   readonly dailyVitals: readonly DailyVitalsRecord[];
   readonly courses: readonly CourseScheduleRecord[];
   readonly deadlines: readonly AcademicDeadlineRecord[];
@@ -88,6 +88,8 @@ export interface UserVaultSnapshot {
   readonly tutoringClasses: readonly TutoringClassRecord[];
   readonly tutoringSessions: readonly TutoringSessionRecord[];
   readonly mediaAttachments: readonly MediaAttachmentRecord[];
+  readonly dailySnapshots?: readonly DailySnapshotRecord[];
+  readonly weeklyReports?: readonly WeeklyReportRecord[];
 }
 
 export interface SyncPushBatchOutcome {

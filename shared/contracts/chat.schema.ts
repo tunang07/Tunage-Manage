@@ -55,78 +55,7 @@ export const CHAT_TIME_BLOCK_CATEGORIES = [
   "life",
 ] as const;
 
-export const CHAT_EXPENSE_CATEGORIES = [
-  "food",
-  "coffee",
-  "transport",
-  "study",
-  "living",
-] as const;
-
-export const ChatExpenseCategorySchema = z.enum(CHAT_EXPENSE_CATEGORIES);
-export type ChatExpenseCategory = z.infer<typeof ChatExpenseCategorySchema>;
-
 export const CHAT_SNIPPET_TECH_TAGS = CODE_TECH_TAGS;
-
-export const CHAT_EXPENSE_CATEGORY_TO_VI: Readonly<
-  Record<ChatExpenseCategory, string>
-> = {
-  food: "Ăn uống",
-  coffee: "Cà phê",
-  transport: "Xăng/Xe",
-  study: "Học tập",
-  living: "Sinh hoạt",
-};
-
-export const CHAT_EXPENSE_CATEGORY_LABELS: Readonly<
-  Record<ChatExpenseCategory, string>
-> = CHAT_EXPENSE_CATEGORY_TO_VI;
-
-export function normalizeExpenseCategoryToCanonical(
-  raw: string,
-): ChatExpenseCategory {
-  const lower = raw.trim().toLowerCase();
-  if (
-    lower === "food" ||
-    lower.includes("ăn") ||
-    lower.includes("uống") ||
-    lower.includes("cơm") ||
-    lower.includes("phở") ||
-    lower.includes("bún")
-  ) {
-    return "food";
-  }
-  if (
-    lower === "coffee" ||
-    lower.includes("cà phê") ||
-    lower.includes("cafe") ||
-    lower.includes("trà sữa") ||
-    lower.includes("nước")
-  ) {
-    return "coffee";
-  }
-  if (
-    lower === "transport" ||
-    lower.includes("xăng") ||
-    lower.includes("xe") ||
-    lower.includes("grab") ||
-    lower.includes("gửi xe") ||
-    lower.includes("di chuyển")
-  ) {
-    return "transport";
-  }
-  if (
-    lower === "study" ||
-    lower.includes("học") ||
-    lower.includes("sách") ||
-    lower.includes("in ấn") ||
-    lower.includes("tài liệu") ||
-    lower.includes("khóa học")
-  ) {
-    return "study";
-  }
-  return "living";
-}
 
 /* ============================================================================
  * SSOT Context Payload Sent from Client to /api/chat
@@ -190,22 +119,13 @@ export const ChatTimeBlockSummarySchema = z.object({
   completed: z.boolean(),
 });
 
-export const ChatExpenseSummarySchema = z.object({
-  id: EntityIdSchema,
-  dateKey: DateKeySchema,
-  amount: NonNegativeMoneySchema,
-  category: z.string().trim().min(1).max(80),
-  note: z.string().max(400),
-});
-
 export const ChatDailyVitalsSummarySchema = z.object({
   waterMl: z.number().int().min(0).max(10_000),
+  caffeineMg: z.number().int().min(0).max(2_000).default(0),
   sleepHours: z.number().min(0).max(24),
   workoutDone: z.boolean(),
   focusMinutes: z.number().int().min(0).max(10_000),
   streakDays: z.number().int().min(0).max(36_500),
-  dailyBudget: NonNegativeMoneySchema,
-  monthlyBudget: NonNegativeMoneySchema,
 });
 
 export const ChatPomodoroSummarySchema = z.object({
@@ -294,10 +214,6 @@ export const ChatSsotContextSchema = z.object({
     .array(TimeBlockCategorySchema)
     .max(8)
     .default([...CHAT_TIME_BLOCK_CATEGORIES]),
-  expenseCategoriesAllowlist: z
-    .array(ChatExpenseCategorySchema)
-    .max(8)
-    .default([...CHAT_EXPENSE_CATEGORIES]),
   snippetTechTagsAllowlist: z
     .array(CodeTechTagSchema)
     .max(10)
@@ -313,9 +229,6 @@ export const ChatSsotContextSchema = z.object({
       timeBlocks7d: z.array(ChatTimeBlockSummarySchema).max(120).default([]),
       dailyVitals: ChatDailyVitalsSummarySchema.optional(),
       pomodoro: ChatPomodoroSummarySchema.optional(),
-      todayExpenseTotal: NonNegativeMoneySchema.default(0),
-      monthExpenseTotal: NonNegativeMoneySchema.default(0),
-      recentExpenses20: z.array(ChatExpenseSummarySchema).max(20).default([]),
     })
     .optional(),
 
@@ -372,14 +285,7 @@ export const CreateTimeBlockActionSchema = z.object({
   startTimeHm: TimeHmSchema,
   durationMin: z.number().int().min(15).max(360),
   category: TimeBlockCategorySchema,
-});
-
-export const LogExpenseActionSchema = z.object({
-  type: z.literal("log_expense"),
-  amount: z.number().int().positive().max(500_000_000),
-  category: ChatExpenseCategorySchema,
-  note: z.string().trim().min(1).max(400),
-  dateKey: DateKeySchema,
+  recurrenceDays: z.array(DayOfWeekSchema).max(7).optional(),
 });
 
 export const ScheduleTutoringSessionActionSchema = z.object({
@@ -470,7 +376,6 @@ export const CreateTutoringClassActionSchema = z.object({
 
 export const ChatProposedActionSchema = z.discriminatedUnion("type", [
   CreateTimeBlockActionSchema,
-  LogExpenseActionSchema,
   ScheduleTutoringSessionActionSchema,
   RescheduleScheduleItemActionSchema,
   CreateAcademicDeadlineActionSchema,
@@ -481,7 +386,6 @@ export const ChatProposedActionSchema = z.discriminatedUnion("type", [
 ]);
 
 export type CreateTimeBlockAction = z.infer<typeof CreateTimeBlockActionSchema>;
-export type LogExpenseAction = z.infer<typeof LogExpenseActionSchema>;
 export type ScheduleTutoringSessionAction = z.infer<
   typeof ScheduleTutoringSessionActionSchema
 >;

@@ -15,7 +15,7 @@ import type { LiveChatDataSnapshot } from "./ssot-context";
  * 1. Upcoming tutoring session (<= 60 min) & makeup_pending sessions
  * 2. Tutoring classes reaching tuition cycle (`taughtInCycle >= cycleLength` or `unpaidAmount > 0`)
  * 3. Urgent Academics (`Absence Guard`: `absentCount >= maxAllowedAbsences - 1` & `Deadline < 48h`)
- * 4. Daily Budget (>= 85% `dailyBudget`) & Data Safety (unsynced outbox / periodic JSON backup)
+ * 4. Health Rhythm (Hydration pace) & Data Safety (unsynced outbox / periodic JSON backup)
  * ========================================================================== */
 
 export type BriefingSeverity = "urgent" | "warning" | "info";
@@ -23,7 +23,7 @@ export type BriefingCategory =
   | "tutoring_upcoming"
   | "tutoring_tuition"
   | "academics_urgent"
-  | "budget_data_safety";
+  | "health_data_safety";
 
 export type BriefingActionKind =
   | { readonly type: "ask_ai"; readonly label: string; readonly prompt: string }
@@ -47,7 +47,7 @@ export type BriefingActionKind =
   | {
       readonly type: "open_settings_section";
       readonly label: string;
-      readonly section: "backup" | "sync";
+      readonly section: "backup";
     };
 
 export interface ProactiveBriefingCard {
@@ -298,37 +298,31 @@ export function buildProactiveBriefingCards(
     }
   }
 
-  // 4. Daily Budget (>= 85%) & Data Safety (offline outbox / periodic backup)
-  const todaySpent = snapshot.expenses
-    .filter((e) => e.deletedAt === null && e.dateKey === snapshot.todayDateKey)
-    .reduce((sum, e) => sum + e.amount, 0);
-  const dailyBudget = snapshot.vitalsToday.dailyBudget;
-  const budgetRatio = dailyBudget > 0 ? todaySpent / dailyBudget : 0;
+  // 4. Health Rhythm (Hydration pace) & Data Safety (offline outbox / periodic backup)
+  const waterMl = snapshot.vitalsToday.waterMl;
+  const isAfternoonLowWater = nowMin >= 14 * 60 && waterMl < 1000;
 
-  if (dailyBudget > 0 && budgetRatio >= 0.85) {
-    const pct = Math.round(budgetRatio * 100);
+  if (isAfternoonLowWater) {
     cards.push({
-      id: `brief-budget-${snapshot.todayDateKey}`,
-      category: "budget_data_safety",
-      severity: pct >= 100 ? "urgent" : "warning",
-      priorityScore: pct >= 100 ? 84 : 74,
-      badge: `Ngân sách ${pct}%`,
-      title: `Hôm nay đã chi ${formatVnd(todaySpent)} / ${formatVnd(dailyBudget)}`,
+      id: `brief-water-${snapshot.todayDateKey}`,
+      category: "health_data_safety",
+      severity: "warning",
+      priorityScore: 72,
+      badge: "Nước uống",
+      title: `Hôm nay mới uống ${waterMl} ml nước`,
       detail:
-        pct >= 100
-          ? `Đã vượt hạn mức ngày ${formatVnd(todaySpent - dailyBudget)}. Cần thắt chặt chi tiêu phần còn lại trong ngày.`
-          : `Còn lại ${formatVnd(Math.max(0, dailyBudget - todaySpent))} trong hạn mức ngày hôm nay.`,
+        "Nên bổ sung thêm 250–500 ml nước để giữ tập trung học và tránh mệt mỏi cuối chiều.",
       primaryAction: {
         type: "ask_ai",
-        label: "Phân tích chi tiêu",
+        label: "Gợi ý nhịp sinh học",
         prompt:
-          "Phân tích nhanh các khoản chi hôm nay và tháng này của mình, chỉ ra nhóm nào đang tốn nhiều nhất.",
+          "Đánh giá nước uống, giấc ngủ và thời gian tập trung hôm nay của mình, gợi ý điều chỉnh nhịp sinh học tối nay.",
       },
     });
   } else if (quarantinedSyncCount > 0 || pendingSyncCount > 0) {
     cards.push({
       id: "brief-sync-outbox",
-      category: "budget_data_safety",
+      category: "health_data_safety",
       severity: quarantinedSyncCount > 0 ? "urgent" : "info",
       priorityScore: quarantinedSyncCount > 0 ? 82 : 64,
       badge: quarantinedSyncCount > 0 ? "Lỗi đồng bộ" : "Chờ đồng bộ",
@@ -337,13 +331,8 @@ export function buildProactiveBriefingCards(
           ? `${quarantinedSyncCount} thay đổi bị cách ly cần xử lý`
           : `${pendingSyncCount} thay đổi ngoại tuyến chưa đồng bộ`,
       detail:
-        "Kiểm tra trạng thái đồng bộ Cloud hoặc xuất bản sao lưu JSON dự phòng để an toàn dữ liệu.",
+        "Dữ liệu sẽ tự đồng bộ khi có mạng. Bạn cũng có thể xuất bản sao lưu JSON dự phòng.",
       primaryAction: {
-        type: "open_settings_section",
-        label: "Mở Đồng bộ",
-        section: "sync",
-      },
-      secondaryAction: {
         type: "open_settings_section",
         label: "Sao lưu JSON",
         section: "backup",
@@ -356,13 +345,13 @@ export function buildProactiveBriefingCards(
   ) {
     cards.push({
       id: "brief-backup-reminder",
-      category: "budget_data_safety",
+      category: "health_data_safety",
       severity: "info",
       priorityScore: 50,
       badge: "An toàn dữ liệu",
       title: "Nên xuất bản sao lưu JSON định kỳ",
       detail:
-        "Lưu một bản sao lưu toàn bộ lịch học, gia sư và chi tiêu về thiết bị chỉ trong 1 chạm.",
+        "Lưu một bản sao lưu toàn bộ lịch học, nhịp sống và dạy thêm về thiết bị.",
       primaryAction: {
         type: "open_settings_section",
         label: "Mở Sao lưu JSON",

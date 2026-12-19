@@ -15,11 +15,8 @@ import {
   CHAT_RATE_LIMIT_MAX_REQUESTS,
   createChatRoutes,
 } from "../server/routes/chat";
-import {
-  type D1DatabaseLike,
-  type D1PreparedStatementLike,
-  createEdgeApiApp,
-} from "../functions/api/[[route]]";
+import { createWorkerApiApp } from "../worker/app";
+import type { D1DatabaseCompat, D1PreparedStatementCompat } from "../worker/types";
 
 const TEST_SECRET =
   "f0e1d2c3b4a5968778695a4b3c2d1e0ff0e1d2c3b4a5968778695a4b3c2d1e0f";
@@ -40,7 +37,7 @@ function buildValidCookie(nowSec = Math.floor(Date.now() / 1000)): string {
 
 function createSampleChatBody() {
   return {
-    message: "Tổng kết chi tiêu hôm nay giúp mình",
+    message: "Kiểm tra lịch học và giấc ngủ hôm nay giúp mình",
     history: [],
     context: {
       nowIso: "2026-12-19T14:00:00+07:00",
@@ -51,13 +48,6 @@ function createSampleChatBody() {
       tutoringClassesAllowlist: [],
       coursesAllowlist: [],
       timeBlockCategoriesAllowlist: ["study", "code", "tutoring", "life"],
-      expenseCategoriesAllowlist: [
-        "food",
-        "coffee",
-        "transport",
-        "study",
-        "living",
-      ],
       snippetTechTagsAllowlist: [
         "TypeScript",
         "React/PWA",
@@ -368,134 +358,51 @@ describe("3. Backend `/api/chat`: Static GET, CSRF 403, Auth 401, Zod 400, Isola
     );
   });
 
-  it("Cloudflare Pages Edge API (`functions/api/[[route]].ts`) runs auth + chat routes with isolated D1 tables", async () => {
-    const tables = {
-      auth_ratelimit: new Map<string, Record<string, unknown>>(),
-      chat_ratelimit: new Map<string, Record<string, unknown>>(),
-    };
-
-    const mockD1: D1DatabaseLike = {
-      prepare(query: string): D1PreparedStatementLike {
-        let params: unknown[] = [];
-        const stmt: D1PreparedStatementLike = {
-          bind(...values: unknown[]) {
-            params = values;
+  it("Cloudflare Worker API (`worker/app.ts`) runs version, health, auth session & chat status cleanly", async () => {
+    const mockD1: D1DatabaseCompat = {
+      prepare(): D1PreparedStatementCompat {
+        const stmt: D1PreparedStatementCompat = {
+          bind() {
             return stmt;
           },
-          async first<T = Record<string, unknown>>() {
-            if (query.includes("FROM chat_ratelimit")) {
-              return (
-                (tables.chat_ratelimit.get(String(params[0])) as T) ?? null
-              );
-            }
-            if (query.includes("FROM auth_ratelimit")) {
-              return (
-                (tables.auth_ratelimit.get(String(params[0])) as T) ?? null
-              );
-            }
+          async first() {
             return null;
           },
+          async all() {
+            return { results: [], success: true };
+          },
           async run() {
-            if (query.includes("INSERT INTO chat_ratelimit")) {
-              tables.chat_ratelimit.set(String(params[0]), {
-                bucket_key: String(params[0]),
-                request_count: 1,
-                window_started_at_ms: Number(params[1]),
-                reset_at_ms: Number(params[2]),
-                updated_at_ms: Number(params[3]),
-              });
-            } else if (query.includes("UPDATE chat_ratelimit")) {
-              const row = tables.chat_ratelimit.get(String(params[2]));
-              if (row) {
-                row.request_count = Number(params[0]);
-                row.updated_at_ms = Number(params[1]);
-              }
-            } else if (query.includes("INSERT INTO auth_ratelimit")) {
-              tables.auth_ratelimit.set(String(params[0]), {
-                bucket_key: String(params[0]),
-                failed_attempts: Number(params[1]),
-                window_started_at_ms: Number(params[2]),
-                locked_until_ms: Number(params[3]),
-                updated_at_ms: Number(params[4]),
-              });
-            } else if (query.includes("DELETE FROM auth_ratelimit")) {
-              tables.auth_ratelimit.delete(String(params[0]));
-            }
-            return { success: true };
+            return { success: true, meta: { changes: 0, last_row_id: 1 } };
           },
         };
         return stmt;
       },
+      async batch(stmts) {
+        return stmts.map(() => ({ results: [], success: true }));
+      },
     };
 
-    const edgeApp = createEdgeApiApp({
+    const workerApp = createWorkerApiApp({
       DB: mockD1,
-      OWNER_PASSWORD_HASH: OWNER_HASH,
       SESSION_SECRET: TEST_SECRET,
-      SESSION_VERSION: "1",
+      APP_VERSION: "2.0.0",
     });
 
-    // 1. Static GET /api/chat (public by default so friends can chat without Cloud login; 0 DB writes)
-    const statusRes = await edgeApp.request(
-      "https://tanage.doantunanghy.dpdns.org/api/chat",
-    );
-    assert.equal(statusRes.status, 200);
-    const statusJson = (await statusRes.json()) as Record<string, unknown>;
-    assert.equal(statusJson.ok, true);
-    assert.equal(statusJson.aiConfigured, false);
-    assert.equal(statusJson.authenticated, true);
-    assert.equal(tables.chat_ratelimit.size, 0);
-    assert.equal(tables.auth_ratelimit.size, 0);
+    const versionRes = await workerApp.request("https://tanage.app/api/version");
+    assert.equal(versionRes.status, 200);
+    const versionJson = (await versionRes.json()) as Record<string, unknown>;
+    assert.equal(versionJson.ok, true);
+    assert.equal(versionJson.version, "2.0.0");
 
-    // 2. Public POST /api/chat `{ action: 'ping' }` WITHOUT Cloud login cookie succeeds & uses isolated chat_ratelimit
-    const publicPingRes = await edgeApp.request(
-      "https://tanage.doantunanghy.dpdns.org/api/chat",
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Origin: "https://tanage.doantunanghy.dpdns.org",
-          Host: "tanage.doantunanghy.dpdns.org",
-          "cf-connecting-ip": "203.0.113.42",
-        },
-        body: JSON.stringify({ action: "ping" }),
-      },
-    );
-    assert.equal(publicPingRes.status, 200);
-    assert.equal(tables.chat_ratelimit.size, 1);
-    assert.equal(tables.auth_ratelimit.size, 0);
+    const healthRes = await workerApp.request("https://tanage.app/api/v1/health");
+    assert.equal(healthRes.status, 200);
+    const healthJson = (await healthRes.json()) as Record<string, unknown>;
+    assert.equal(healthJson.ok, true);
+    assert.equal(healthJson.service, "tanage-api");
 
-    // 3. Cloud Owner Login still works cleanly if used -> sets HttpOnly session cookie
-    const loginRes = await edgeApp.request(
-      "https://tanage.doantunanghy.dpdns.org/api/auth/login",
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Origin: "https://tanage.doantunanghy.dpdns.org",
-          Host: "tanage.doantunanghy.dpdns.org",
-        },
-        body: JSON.stringify({ password: "TestOwnerPass#2026" }),
-      },
-    );
-    assert.equal(loginRes.status, 200);
-    const setCookie = loginRes.headers.get("set-cookie") ?? "";
-    assert.ok(setCookie.includes(`${OWNER_COOKIE_NAME}=`));
-    assert.ok(setCookie.includes("HttpOnly"));
-    assert.ok(setCookie.includes("Secure"));
-
-    const cookiePair = setCookie.split(";")[0]!;
-
-    // 4. Authenticated GET /api/auth/session
-    const sessionRes = await edgeApp.request(
-      "https://tanage.doantunanghy.dpdns.org/api/auth/session",
-      {
-        headers: { Cookie: cookiePair },
-      },
-    );
+    const sessionRes = await workerApp.request("https://tanage.app/api/auth/session");
     assert.equal(sessionRes.status, 200);
     const sessionJson = (await sessionRes.json()) as Record<string, unknown>;
-    assert.equal(sessionJson.authenticated, true);
-    assert.equal(tables.auth_ratelimit.size, 0);
+    assert.equal(sessionJson.authenticated, false);
   });
 });

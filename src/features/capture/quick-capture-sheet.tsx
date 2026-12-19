@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { CalendarDays, GraduationCap, Users, Wallet } from "lucide-react";
+import { CalendarDays, GraduationCap, Users } from "lucide-react";
 import { toast } from "sonner";
 import {
   DateTimePickerRow,
@@ -19,18 +19,15 @@ import {
   useAcademicsOverviewQuery,
   useAddDeadlineMutation,
 } from "@/queries/use-academics-queries";
-import {
-  useAddExpenseMutation,
-  useAddTimeBlockMutation,
-} from "@/queries/use-routine-queries";
+import { useAddTimeBlockMutation } from "@/queries/use-routine-queries";
 import {
   useAddTutoringSessionMutation,
   useQuickCompleteClassSessionMutation,
   useTutoringOverviewQuery,
 } from "@/queries/use-tutoring-queries";
 import { useUIShellStore } from "@/stores/ui-shell-store";
-import { EXPENSE_CATEGORIES } from "@/types/domain";
 import type {
+  DayOfWeek,
   QuickCaptureMode,
   TimeBlockCategory,
   TutoringSessionMode,
@@ -46,15 +43,22 @@ export interface QuickCaptureSheetProps {
 const MODE_TABS: readonly {
   readonly id: QuickCaptureMode;
   readonly label: string;
-  readonly icon: typeof Wallet;
+  readonly icon: typeof CalendarDays;
 }[] = [
-  { id: "expense", label: "Chi tiêu", icon: Wallet },
   { id: "schedule", label: "Lịch trình", icon: CalendarDays },
   { id: "academic", label: "Học vụ", icon: GraduationCap },
   { id: "tutoring", label: "Ca dạy", icon: Users },
 ] as const;
 
-const EXPENSE_PRESETS = [25_000, 35_000, 50_000, 100_000] as const;
+const WEEKDAY_CHIPS: readonly { readonly dow: DayOfWeek; readonly label: string }[] = [
+  { dow: 1, label: "T2" },
+  { dow: 2, label: "T3" },
+  { dow: 3, label: "T4" },
+  { dow: 4, label: "T5" },
+  { dow: 5, label: "T6" },
+  { dow: 6, label: "T7" },
+  { dow: 7, label: "CN" },
+];
 
 const SCHEDULE_CATEGORIES: readonly {
   readonly value: TimeBlockCategory;
@@ -81,7 +85,6 @@ export function QuickCaptureSheet({
   const academicsQuery = useAcademicsOverviewQuery();
   const tutoringQuery = useTutoringOverviewQuery();
 
-  const addExpenseMutation = useAddExpenseMutation();
   const addTimeBlockMutation = useAddTimeBlockMutation();
   const addDeadlineMutation = useAddDeadlineMutation();
   const addTutoringSessionMutation = useAddTutoringSessionMutation();
@@ -92,19 +95,14 @@ export function QuickCaptureSheet({
 
   const [mode, setMode] = useState<QuickCaptureMode>(initialMode);
 
-  // 1. Expense fields
-  const [expAmount, setExpAmount] = useState("");
-  const [expCategory, setExpCategory] = useState<string>(EXPENSE_CATEGORIES[0]);
-  const [expNote, setExpNote] = useState("");
-  const [expDateKey, setExpDateKey] = useState(today);
-
-  // 2. Schedule fields
+  // 1. Schedule fields
   const [schTitle, setSchTitle] = useState("");
   const [schDateKey, setSchDateKey] = useState(selectedScheduleDateKey);
   const [schStartHm, setSchStartHm] = useState("09:00");
   const [schEndHm, setSchEndHm] = useState("10:30");
   const [schCategory, setSchCategory] = useState<TimeBlockCategory>("life");
   const [schNote, setSchNote] = useState("");
+  const [schRecurrenceDays, setSchRecurrenceDays] = useState<DayOfWeek[]>([]);
 
   // 3. Academic deadline/exam fields
   const [acKind, setAcKind] = useState<"assignment" | "exam">("assignment");
@@ -130,7 +128,6 @@ export function QuickCaptureSheet({
   useEffect(() => {
     if (open) {
       setMode(initialMode);
-      setExpDateKey(today);
       setSchDateKey(selectedScheduleDateKey);
       setTutDateKey(today);
       setAcCourseId(courses[0]?.id ?? "");
@@ -146,35 +143,15 @@ export function QuickCaptureSheet({
   ]);
 
   useEffect(() => {
-    setExpAmount("");
-    setExpNote("");
     setSchTitle("");
     setSchNote("");
+    setSchRecurrenceDays([]);
     setAcTitle("");
     setTutTopic("");
     setTutNote("");
   }, [draftResetNonce]);
 
   const handleSubmit = async () => {
-    if (mode === "expense") {
-      const amount = Number.parseInt(expAmount.replace(/\D/g, ""), 10);
-      if (!Number.isFinite(amount) || amount < 1_000) {
-        haptics.warning();
-        toast.error("Nhập số tiền từ 1.000đ trở lên");
-        return;
-      }
-      await addExpenseMutation.mutateAsync({
-        dateKey: expDateKey,
-        amount,
-        category: expCategory,
-        note: expNote.trim() || expCategory,
-      });
-      setExpAmount("");
-      setExpNote("");
-      onOpenChange(false);
-      return;
-    }
-
     if (mode === "schedule") {
       const title = schTitle.trim();
       if (!title) {
@@ -194,9 +171,11 @@ export function QuickCaptureSheet({
         title,
         category: schCategory,
         note: schNote.trim() || undefined,
+        recurrenceDays: schRecurrenceDays.length > 0 ? schRecurrenceDays : undefined,
       });
       setSchTitle("");
       setSchNote("");
+      setSchRecurrenceDays([]);
       onOpenChange(false);
       return;
     }
@@ -260,23 +239,21 @@ export function QuickCaptureSheet({
   };
 
   const submitLabel =
-    mode === "expense"
-      ? "Lưu chi tiêu"
-      : mode === "schedule"
-        ? "Lưu vào lịch trình"
-        : mode === "academic"
-          ? acKind === "exam"
-            ? "Lưu lịch thi"
-            : "Lưu deadline"
-          : tutAction === "quick_complete"
-            ? "Chốt đã dạy xong"
-            : "Lưu ca dạy";
+    mode === "schedule"
+      ? "Lưu vào lịch trình"
+      : mode === "academic"
+        ? acKind === "exam"
+          ? "Lưu lịch thi"
+          : "Lưu deadline"
+        : tutAction === "quick_complete"
+          ? "Chốt đã dạy xong"
+          : "Lưu ca dạy";
 
   return (
     <MobileBottomSheet
       open={open}
       onOpenChange={onOpenChange}
-      title="Thêm nhanh"
+      title="Thêm mới"
       footer={
         <button
           type="button"
@@ -288,8 +265,8 @@ export function QuickCaptureSheet({
       }
     >
       <div className="space-y-4">
-        {/* Clean 4-Mode Switcher */}
-        <div className="grid grid-cols-4 gap-1.5">
+        {/* Clean 3-Mode Switcher */}
+        <div className="grid grid-cols-3 gap-1.5">
           {MODE_TABS.map((tab) => {
             const Icon = tab.icon;
             const active = mode === tab.id;
@@ -315,91 +292,7 @@ export function QuickCaptureSheet({
           })}
         </div>
 
-        {/* MODE 1: CHI TIÊU */}
-        {mode === "expense" && (
-          <div className="space-y-3.5">
-            <div className="space-y-1.5">
-              <label className="block text-[13px] font-semibold text-text-main">
-                Số tiền (VND) *
-              </label>
-              <input
-                type="text"
-                inputMode="numeric"
-                value={expAmount}
-                onChange={(e) =>
-                  setExpAmount(e.target.value.replace(/\D/g, ""))
-                }
-                placeholder="Ví dụ: 35000"
-                className="tanage-tabular min-h-[48px] w-full rounded-2xl border border-border-glass bg-canvas px-3.5 font-mono text-base font-bold text-text-main focus:border-accent-lime focus:outline-none"
-              />
-              <div className="grid grid-cols-4 gap-1.5 pt-0.5">
-                {EXPENSE_PRESETS.map((val) => (
-                  <button
-                    key={val}
-                    type="button"
-                    onClick={() => {
-                      haptics.tick();
-                      setExpAmount(String(val));
-                    }}
-                    className="tanage-chrome tanage-tabular min-h-[34px] rounded-xl border border-border-glass bg-surface-subtle font-mono text-[12px] font-bold text-text-main"
-                  >
-                    {val / 1000}k
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="block text-[13px] font-semibold text-text-main">
-                Danh mục
-              </label>
-              <div className="flex flex-wrap gap-1.5">
-                {EXPENSE_CATEGORIES.map((cat) => (
-                  <button
-                    key={cat}
-                    type="button"
-                    onClick={() => setExpCategory(cat)}
-                    className={cn(
-                      "tanage-chrome min-h-[36px] rounded-xl border px-3 text-[12px] font-bold",
-                      expCategory === cat
-                        ? "border-accent-lime bg-accent-lime text-accent-lime-foreground"
-                        : "border-border-glass bg-surface-subtle text-text-main",
-                    )}
-                  >
-                    {cat}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="block text-[13px] font-semibold text-text-main">
-                Ghi chú
-              </label>
-              <input
-                type="text"
-                value={expNote}
-                onChange={(e) => setExpNote(e.target.value)}
-                placeholder="Cơm trưa, cà phê, in tài liệu..."
-                className="min-h-[46px] w-full rounded-2xl border border-border-glass bg-canvas px-3.5 text-base text-text-main focus:border-accent-lime focus:outline-none"
-              />
-            </div>
-
-            <ExpandableSection label="Chọn ngày khác (mặc định hôm nay)">
-              <DateTimePickerRow
-                dateKey={expDateKey}
-                onDateKeyChange={setExpDateKey}
-                dateLabel="Ngày chi"
-                dateQuickChips={[
-                  { label: "Hôm nay", dateKey: today },
-                  { label: "Hôm qua", dateKey: addDaysToDateKey(today, -1) },
-                ]}
-              />
-            </ExpandableSection>
-          </div>
-        )}
-
-        {/* MODE 2: LỊCH TRÌNH */}
+        {/* MODE 1: LỊCH TRÌNH */}
         {mode === "schedule" && (
           <div className="space-y-3.5">
             <div className="space-y-1.5">
@@ -413,6 +306,39 @@ export function QuickCaptureSheet({
                 placeholder="Ví dụ: Ôn bài, đi thư viện, tập gym..."
                 className="min-h-[48px] w-full rounded-2xl border border-border-glass bg-canvas px-3.5 text-base text-text-main focus:border-accent-lime focus:outline-none"
               />
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="block text-[12px] font-semibold text-text-muted">
+                Lặp lại hàng tuần (tùy chọn)
+              </label>
+              <div className="grid grid-cols-7 gap-1">
+                {WEEKDAY_CHIPS.map(({ dow, label }) => {
+                  const selected = schRecurrenceDays.includes(dow);
+                  return (
+                    <button
+                      key={dow}
+                      type="button"
+                      onClick={() => {
+                        haptics.tick();
+                        setSchRecurrenceDays((prev) =>
+                          prev.includes(dow)
+                            ? prev.filter((d) => d !== dow)
+                            : [...prev, dow].sort((a, b) => a - b),
+                        );
+                      }}
+                      className={cn(
+                        "tanage-chrome min-h-[34px] rounded-xl border text-[12px] font-bold transition-colors",
+                        selected
+                          ? "border-accent-lime bg-accent-lime text-accent-lime-foreground"
+                          : "border-border-glass bg-surface-subtle text-text-muted",
+                      )}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             <DateTimePickerRow

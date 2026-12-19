@@ -74,6 +74,24 @@ export function getMondayWeekDateKeys(anchorDateKey: string): readonly string[] 
   return Array.from({ length: 7 }, (_, i) => addDaysToDateKey(mondayKey, i));
 }
 
+/**
+ * ISO-8601 Week Key (`YYYY-Www`, Monday start).
+ */
+export function getIsoWeekKeyFromDateKey(dateKey: string): string {
+  const dt = parseDateKeyUtc(dateKey);
+  const dayNum = dt.getUTCDay() || 7;
+  dt.setUTCDate(dt.getUTCDate() + 4 - dayNum);
+  const yearStart = new Date(Date.UTC(dt.getUTCFullYear(), 0, 1));
+  const weekNo = Math.ceil(
+    ((dt.getTime() - yearStart.getTime()) / 86_400_000 + 1) / 7,
+  );
+  return `${dt.getUTCFullYear()}-W${String(weekNo).padStart(2, "0")}`;
+}
+
+export function getPreviousIsoWeekKey(dateKey: string): string {
+  return getIsoWeekKeyFromDateKey(addDaysToDateKey(dateKey, -7));
+}
+
 export function getNextWeekdayDateKey(
   fromDateKey: string,
   targetDayOfWeek: DayOfWeek,

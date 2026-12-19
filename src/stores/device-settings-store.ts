@@ -23,7 +23,13 @@ export type SyncTransportMode = "hono_rpc" | "loopback";
 
 export interface DeviceSettingsData {
   readonly displayName: string;
+  readonly school: string;
+  readonly major: string;
+  readonly cohort: string;
+  readonly weightKg: number;
+  readonly sleepGoalHours: number;
   readonly waterGoalMl: number;
+  readonly workoutGoalDays: number;
   readonly hapticsEnabled: boolean;
   readonly gpuSaverMode: boolean;
   readonly privacyMode: boolean;
@@ -42,6 +48,16 @@ export interface DeviceSettingsData {
 export interface DeviceSettingsStore extends DeviceSettingsData {
   readonly setDisplayName: (name: string) => void;
   readonly setWaterGoalMl: (goalMl: number) => void;
+  readonly syncProfileFromCloud: (profile: {
+    readonly displayName: string;
+    readonly school: string;
+    readonly major: string;
+    readonly cohort: string;
+    readonly weightKg: number;
+    readonly sleepGoalHours: number;
+    readonly waterGoalMl: number;
+    readonly workoutGoalDays: number;
+  }) => void;
   readonly setHapticsEnabled: (enabled: boolean) => void;
   readonly setGpuSaverMode: (enabled: boolean) => void;
   readonly setPrivacyMode: (enabled: boolean) => void;
@@ -68,14 +84,17 @@ export interface DeviceSettingsStore extends DeviceSettingsData {
   }) => void;
 }
 
-const INITIAL_SYNC_TRANSPORT_MODE: SyncTransportMode =
-  import.meta.env.VITE_DEFAULT_TRANSPORT_MODE === "loopback"
-    ? "loopback"
-    : "hono_rpc";
+const INITIAL_SYNC_TRANSPORT_MODE: SyncTransportMode = "hono_rpc";
 
 const DEFAULT_DEVICE_SETTINGS: DeviceSettingsData = {
-  displayName: "Bạn",
-  waterGoalMl: 2000,
+  displayName: "Tuấn Anh",
+  school: "ĐH Công nghệ - ĐHQGHN (UET)",
+  major: "Công nghệ thông tin",
+  cohort: "Sinh viên năm 2",
+  weightKg: 60,
+  sleepGoalHours: 7.5,
+  waterGoalMl: 2100,
+  workoutGoalDays: 4,
   hapticsEnabled: true,
   gpuSaverMode: false,
   privacyMode: false,
@@ -107,6 +126,18 @@ export const useDeviceSettingsStore = create<DeviceSettingsStore>()(
       setWaterGoalMl: (goalMl) =>
         set({
           waterGoalMl: Math.max(500, Math.min(6000, Math.round(goalMl))),
+        }),
+
+      syncProfileFromCloud: (profile) =>
+        set({
+          displayName: profile.displayName.trim().slice(0, 60) || "Tuấn Anh",
+          school: profile.school,
+          major: profile.major,
+          cohort: profile.cohort,
+          weightKg: Math.max(30, Math.min(180, profile.weightKg)),
+          sleepGoalHours: Math.max(5, Math.min(11, profile.sleepGoalHours)),
+          waterGoalMl: Math.max(1000, Math.min(5000, Math.round(profile.waterGoalMl))),
+          workoutGoalDays: Math.max(1, Math.min(7, Math.round(profile.workoutGoalDays))),
         }),
 
       setHapticsEnabled: (enabled) => {
@@ -325,20 +356,26 @@ export const useDeviceSettingsStore = create<DeviceSettingsStore>()(
       storage: createJSONStorage(() => window.localStorage),
       partialize: (state): DeviceSettingsData => ({
         displayName: state.displayName,
+        school: state.school,
+        major: state.major,
+        cohort: state.cohort,
+        weightKg: state.weightKg,
+        sleepGoalHours: state.sleepGoalHours,
         waterGoalMl: state.waterGoalMl,
+        workoutGoalDays: state.workoutGoalDays,
         hapticsEnabled: state.hapticsEnabled,
         gpuSaverMode: false,
         privacyMode: state.privacyMode,
         showSkeletonPreview: false,
         simulatedOffline: false,
-        syncTransportMode: state.syncTransportMode,
-        isLocked: state.customPinEnabled ? state.isLocked : false,
-        customPinEnabled: state.customPinEnabled,
-        isDefaultDemoPin: state.isDefaultDemoPin,
+        syncTransportMode: "hono_rpc",
+        isLocked: false,
+        customPinEnabled: false,
+        isDefaultDemoPin: true,
         pinSalt: state.pinSalt,
         pinSha256Hex: state.pinSha256Hex,
-        lockoutUntilEpochMs: state.lockoutUntilEpochMs,
-        failedPinAttempts: state.failedPinAttempts,
+        lockoutUntilEpochMs: 0,
+        failedPinAttempts: 0,
       }),
       onRehydrateStorage: () => (rehydrated) => {
         if (rehydrated) {

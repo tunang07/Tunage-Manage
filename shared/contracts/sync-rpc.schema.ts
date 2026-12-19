@@ -3,10 +3,10 @@ import { MediaAttachmentRecordSchema } from "./media.schema";
 import {
   AcademicDeadlineRecordSchema,
   CourseScheduleRecordSchema,
+  DailySnapshotRecordSchema,
   DailyVitalsRecordSchema,
   ENTITY_PATCH_SCHEMAS,
   ENTITY_RECORD_SCHEMAS,
-  ExpenseRecordSchema,
   FlashcardRecordSchema,
   GradeSimPresetRecordSchema,
   ReadingLinkRecordSchema,
@@ -16,6 +16,7 @@ import {
   TutoringClassRecordSchema,
   TutoringSessionRecordSchema,
   ValidatedEntityRecordSchema,
+  WeeklyReportRecordSchema,
 } from "./entities.schema";
 import {
   DeviceIdSchema,
@@ -36,7 +37,6 @@ export const ADDITIVE_NUMERIC_FIELDS_BY_TABLE: Readonly<
   Record<EntityTableName, readonly string[]>
 > = {
   timeBlocks: [],
-  expenses: [],
   dailyVitals: ["waterMl", "focusMinutes"],
   courses: ["attendedCount", "absentCount"],
   deadlines: [],
@@ -48,6 +48,8 @@ export const ADDITIVE_NUMERIC_FIELDS_BY_TABLE: Readonly<
   tutoringClasses: ["taughtInCycle", "unpaidAmount"],
   tutoringSessions: [],
   mediaAttachments: [],
+  dailySnapshots: [],
+  weeklyReports: [],
 };
 
 /* ============================================================================
@@ -229,13 +231,6 @@ export const SyncChangeEntrySchema = z.discriminatedUnion("entityTable", [
   }),
   z.object({
     cursor: z.number().int().min(1),
-    entityTable: z.literal("expenses"),
-    entityId: EntityIdSchema,
-    updatedAt: EpochMsSchema,
-    record: ExpenseRecordSchema,
-  }),
-  z.object({
-    cursor: z.number().int().min(1),
     entityTable: z.literal("dailyVitals"),
     entityId: EntityIdSchema,
     updatedAt: EpochMsSchema,
@@ -310,6 +305,20 @@ export const SyncChangeEntrySchema = z.discriminatedUnion("entityTable", [
     entityId: EntityIdSchema,
     updatedAt: EpochMsSchema,
     record: MediaAttachmentRecordSchema,
+  }),
+  z.object({
+    cursor: z.number().int().min(1),
+    entityTable: z.literal("dailySnapshots"),
+    entityId: EntityIdSchema,
+    updatedAt: EpochMsSchema,
+    record: DailySnapshotRecordSchema,
+  }),
+  z.object({
+    cursor: z.number().int().min(1),
+    entityTable: z.literal("weeklyReports"),
+    entityId: EntityIdSchema,
+    updatedAt: EpochMsSchema,
+    record: WeeklyReportRecordSchema,
   }),
 ]);
 

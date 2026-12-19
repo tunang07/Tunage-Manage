@@ -98,8 +98,9 @@ function formatVndShortVi(amount: number): string {
 
 function formatWeeklyDigestBody(digest: ServerExecutiveDigest): string {
   const parts: string[] = [
-    `Tuần ${digest.weekRangeLabel}: chi ${formatVndShortVi(digest.totalSpentWeek)}`,
-    `tập trung ${digest.focusMinutesWeek}p`,
+    `Tuần ${digest.weekRangeLabel}: tập trung ${digest.focusMinutesWeek}p`,
+    `ngủ TB ${digest.avgSleepHoursWeek.toFixed(1)}h`,
+    `vận động ${digest.workoutDaysWeek} buổi`,
   ];
 
   if (digest.atRiskCourses.length > 0) {

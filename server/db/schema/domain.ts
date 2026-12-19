@@ -30,7 +30,7 @@ import { user } from "./auth";
  * ========================================================================== */
 
 /* ----------------------------------------------------------------------------
- * Pillar 1: Routine (time_blocks, expenses, daily_vitals)
+ * Pillar 1: Routine (time_blocks, daily_vitals, daily_snapshots, weekly_reports)
  * -------------------------------------------------------------------------- */
 
 export const timeBlocks = pgTable(
@@ -62,34 +62,6 @@ export const timeBlocks = pgTable(
   ],
 );
 
-export const expenses = pgTable(
-  "expenses",
-  {
-    userId: text("user_id")
-      .notNull()
-      .references(() => user.id, { onDelete: "cascade" }),
-    id: text("id").notNull(),
-    dateKey: text("date_key").notNull(),
-    monthKey: text("month_key").notNull(),
-    amount: bigint("amount", { mode: "number" }).notNull(),
-    category: text("category").notNull(),
-    note: text("note").notNull(),
-    createdAt: bigint("created_at", { mode: "number" }).notNull(),
-    updatedAt: bigint("updated_at", { mode: "number" }).notNull(),
-    deletedAt: bigint("deleted_at", { mode: "number" }),
-  },
-  (table) => [
-    primaryKey({ columns: [table.userId, table.id] }),
-    index("expenses_user_date_created_idx").on(
-      table.userId,
-      table.dateKey,
-      table.createdAt,
-    ),
-    index("expenses_user_month_idx").on(table.userId, table.monthKey),
-    index("expenses_user_updated_idx").on(table.userId, table.updatedAt),
-  ],
-);
-
 export const dailyVitals = pgTable(
   "daily_vitals",
   {
@@ -103,8 +75,7 @@ export const dailyVitals = pgTable(
     workoutDone: boolean("workout_done").notNull().default(false),
     focusMinutes: integer("focus_minutes").notNull(),
     streakDays: integer("streak_days").notNull(),
-    dailyBudget: bigint("daily_budget", { mode: "number" }).notNull(),
-    monthlyBudget: bigint("monthly_budget", { mode: "number" }).notNull(),
+    payloadJson: jsonb("payload_json").$type<Record<string, unknown>>(),
     updatedAt: bigint("updated_at", { mode: "number" }).notNull(),
     deletedAt: bigint("deleted_at", { mode: "number" }),
   },
@@ -112,6 +83,47 @@ export const dailyVitals = pgTable(
     primaryKey({ columns: [table.userId, table.id] }),
     uniqueIndex("daily_vitals_user_date_uidx").on(table.userId, table.dateKey),
     index("daily_vitals_user_updated_idx").on(table.userId, table.updatedAt),
+  ],
+);
+
+export const dailySnapshots = pgTable(
+  "daily_snapshots",
+  {
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    id: text("id").notNull(),
+    dateKey: text("date_key").notNull(),
+    weekKey: text("week_key").notNull(),
+    payloadJson: jsonb("payload_json")
+      .$type<Record<string, unknown>>()
+      .notNull(),
+    updatedAt: bigint("updated_at", { mode: "number" }).notNull(),
+    deletedAt: bigint("deleted_at", { mode: "number" }),
+  },
+  (table) => [
+    primaryKey({ columns: [table.userId, table.id] }),
+    index("daily_snapshots_user_week_idx").on(table.userId, table.weekKey),
+  ],
+);
+
+export const weeklyReports = pgTable(
+  "weekly_reports",
+  {
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    id: text("id").notNull(),
+    weekKey: text("week_key").notNull(),
+    payloadJson: jsonb("payload_json")
+      .$type<Record<string, unknown>>()
+      .notNull(),
+    updatedAt: bigint("updated_at", { mode: "number" }).notNull(),
+    deletedAt: bigint("deleted_at", { mode: "number" }),
+  },
+  (table) => [
+    primaryKey({ columns: [table.userId, table.id] }),
+    index("weekly_reports_user_week_idx").on(table.userId, table.weekKey),
   ],
 );
 
@@ -517,8 +529,9 @@ export const syncChangeLedger = pgTable(
 
 export const domainSchema = {
   timeBlocks,
-  expenses,
   dailyVitals,
+  dailySnapshots,
+  weeklyReports,
   courses,
   deadlines,
   gradeSimPresets,

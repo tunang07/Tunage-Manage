@@ -107,7 +107,6 @@ export interface TAChatSheetProps {
 
 const EMPTY_DEDUPE_REF: DedupeReferenceData = {
   timeBlocks: [],
-  expenses: [],
   tutoringSessions: [],
   deadlines: [],
   snippets: [],
@@ -235,7 +234,6 @@ export function TAChatSheet({
     if (!snapshot) return EMPTY_DEDUPE_REF;
     return {
       timeBlocks: snapshot.timeBlocks,
-      expenses: snapshot.expenses,
       tutoringSessions: snapshot.tutoringSessions,
       deadlines: snapshot.deadlines,
       snippets: snapshot.snippets,
@@ -611,7 +609,6 @@ export function TAChatSheet({
 
         const liveDedupeRef: DedupeReferenceData = {
           timeBlocks: liveSnap.timeBlocks,
-          expenses: liveSnap.expenses,
           tutoringSessions: liveSnap.tutoringSessions,
           deadlines: liveSnap.deadlines,
           snippets: liveSnap.snippets,

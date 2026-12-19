@@ -1,8 +1,6 @@
 import {
-  CHAT_EXPENSE_CATEGORIES,
   CHAT_SNIPPET_TECH_TAGS,
   CHAT_TIME_BLOCK_CATEGORIES,
-  normalizeExpenseCategoryToCanonical,
 } from "../../../shared/contracts";
 import type {
   ChatSsotContext,
@@ -13,7 +11,6 @@ import type {
   AcademicDeadlineRecord,
   CourseScheduleRecord,
   DailyVitalsRecord,
-  ExpenseRecord,
   FlashcardRecord,
   GradeSimPresetRecord,
   ReadingLinkRecord,
@@ -47,7 +44,6 @@ export interface LiveChatDataSnapshot {
   readonly currentMonthKey: string;
   readonly nowDate: Date;
   readonly timeBlocks: readonly TimeBlockRecord[];
-  readonly expenses: readonly ExpenseRecord[];
   readonly vitalsToday: DailyVitalsRecord;
   readonly pomodoro: {
     readonly status: PomodoroStatus;
@@ -317,7 +313,6 @@ export function buildChatSsotContextFromSnapshot(
       tutoringClassesAllowlist,
       coursesAllowlist,
       timeBlockCategoriesAllowlist: [...CHAT_TIME_BLOCK_CATEGORIES],
-      expenseCategoriesAllowlist: [...CHAT_EXPENSE_CATEGORIES],
       snippetTechTagsAllowlist: [...CHAT_SNIPPET_TECH_TAGS],
       freeSlots14d: [],
       scheduleConflicts: [],
@@ -350,22 +345,6 @@ export function buildChatSsotContextFromSnapshot(
       category: b.category,
       completed: b.completed,
     }));
-
-  const activeExpenses = snapshot.expenses.filter((e) => e.deletedAt === null);
-  let todayExpenseTotal = 0;
-  let monthExpenseTotal = 0;
-  for (const exp of activeExpenses) {
-    if (exp.dateKey === todayDateKey) todayExpenseTotal += exp.amount;
-    if (exp.monthKey === currentMonthKey) monthExpenseTotal += exp.amount;
-  }
-
-  const recentExpenses20 = activeExpenses.slice(0, 20).map((e) => ({
-    id: e.id,
-    dateKey: e.dateKey,
-    amount: e.amount,
-    category: normalizeExpenseCategoryToCanonical(e.category),
-    note: e.note,
-  }));
 
   // Pillar 2: Academics
   const absenceAlertCourseIds = snapshot.courses
@@ -502,7 +481,6 @@ export function buildChatSsotContextFromSnapshot(
     tutoringClassesAllowlist,
     coursesAllowlist,
     timeBlockCategoriesAllowlist: [...CHAT_TIME_BLOCK_CATEGORIES],
-    expenseCategoriesAllowlist: [...CHAT_EXPENSE_CATEGORIES],
     snippetTechTagsAllowlist: [...CHAT_SNIPPET_TECH_TAGS],
     freeSlots14d,
     scheduleConflicts,
@@ -510,17 +488,13 @@ export function buildChatSsotContextFromSnapshot(
       timeBlocks7d,
       dailyVitals: {
         waterMl: snapshot.vitalsToday.waterMl,
+        caffeineMg: snapshot.vitalsToday.caffeineMg ?? 0,
         sleepHours: snapshot.vitalsToday.sleepHours,
         workoutDone: snapshot.vitalsToday.workoutDone,
         focusMinutes: snapshot.vitalsToday.focusMinutes,
         streakDays: snapshot.vitalsToday.streakDays,
-        dailyBudget: snapshot.vitalsToday.dailyBudget,
-        monthlyBudget: snapshot.vitalsToday.monthlyBudget,
       },
       pomodoro: snapshot.pomodoro,
-      todayExpenseTotal,
-      monthExpenseTotal,
-      recentExpenses20,
     },
     academics: {
       absenceAlertCourseIds,
@@ -563,7 +537,6 @@ export async function loadLiveChatDataSnapshot(
     currentMonthKey,
     nowDate,
     timeBlocks: routineData.allTimeBlocks,
-    expenses: routineData.expenses,
     vitalsToday: routineData.vitals,
     pomodoro: {
       status: pomo.status,

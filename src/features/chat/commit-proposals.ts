@@ -1,5 +1,4 @@
 import Dexie from "dexie";
-import { CHAT_EXPENSE_CATEGORY_TO_VI } from "../../../shared/contracts";
 import type { ChatProposedAction } from "../../../shared/contracts";
 import { enqueueOutboxOp, recordUndoEntry } from "@/db/journal-ops";
 import { db, nowSynced, toPlainPayload } from "@/db/tanage-db";
@@ -7,17 +6,13 @@ import type {
   AcademicDeadlineRecord,
   CourseScheduleRecord,
   EntityTableName,
-  ExpenseRecord,
   SnippetBugRecord,
   TimeBlockRecord,
   TutoringClassRecord,
   TutoringSessionRecord,
   UndoPatch,
 } from "@/db/tanage-db";
-import {
-  formatDateKeyWithWeekdayVN,
-  getMonthKeyFromDateKey,
-} from "@/lib/date-vn";
+import { formatDateKeyWithWeekdayVN } from "@/lib/date-vn";
 import { createSafeId } from "@/lib/safe-id";
 import { tanageQueryClient } from "@/queries/query-client";
 import { tableToDomainQueryKey } from "@/queries/query-keys";
@@ -62,7 +57,6 @@ export async function commitChatProposalsBatch(
       "rw",
       [
         db.timeBlocks,
-        db.expenses,
         db.courses,
         db.deadlines,
         db.snippets,
@@ -106,6 +100,9 @@ export async function commitChatProposalsBatch(
                 title: action.title.trim(),
                 category: action.category,
                 completed: false,
+                ...(action.recurrenceDays && action.recurrenceDays.length > 0
+                  ? { recurrenceDays: [...action.recurrenceDays] }
+                  : {}),
                 updatedAt: now,
                 syncStatus: "pending",
                 deletedAt: null,
@@ -128,54 +125,6 @@ export async function commitChatProposalsBatch(
                 entityId: blockId,
               });
               touchedTables.add("timeBlocks");
-              committedCount += 1;
-              break;
-            }
-
-            case "log_expense": {
-              const cleanAmount = Math.round(action.amount);
-              if (
-                !Number.isFinite(cleanAmount) ||
-                cleanAmount <= 0 ||
-                cleanAmount > 500_000_000
-              ) {
-                skippedCount += 1;
-                break;
-              }
-              const expenseId = createSafeId("exp");
-              const viCategory =
-                CHAT_EXPENSE_CATEGORY_TO_VI[action.category] ?? "Sinh hoạt";
-
-              const record: ExpenseRecord = {
-                id: expenseId,
-                dateKey: action.dateKey,
-                monthKey: getMonthKeyFromDateKey(action.dateKey),
-                amount: cleanAmount,
-                category: viCategory,
-                note: action.note.trim() || viCategory,
-                createdAt: now,
-                updatedAt: now,
-                syncStatus: "pending",
-                deletedAt: null,
-                hasEverSynced: false,
-              };
-
-              await db.expenses.put(record);
-              await enqueueOutboxOp({
-                entityTable: "expenses",
-                entityId: expenseId,
-                operation: "CREATE",
-                payload: toPlainPayload(record),
-                baseUpdatedAt: null,
-                baseSnapshot: null,
-                clientTimestamp: now,
-              });
-              undoPatches.push({
-                kind: "create_inverse",
-                table: "expenses",
-                entityId: expenseId,
-              });
-              touchedTables.add("expenses");
               committedCount += 1;
               break;
             }

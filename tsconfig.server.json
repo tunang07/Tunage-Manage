@@ -20,5 +20,6 @@
     "noUncheckedSideEffectImports": true,
     "types": ["node"]
   },
-  "include": ["server", "shared", "scripts"]
+  "include": ["server", "shared", "scripts"],
+  "exclude": ["scripts/setup-admin-secret.ts"]
 }

@@ -15,23 +15,30 @@ import {
   EpochMsSchema,
   FlashcardReviewBoxSchema,
   FlashcardStatusSchema,
+  FocusContextKindSchema,
+  HydrationDrinkTypeSchema,
   IsoDateTimeStringSchema,
   MonthKeySchema,
   NonNegativeIntSchema,
   NonNegativeMoneySchema,
   SafeHttpUrlSchema,
   ScoreTenSchema,
+  SleepFeelingSchema,
+  SleepLateReasonSchema,
   SyncRecordMetaSchema,
   TimeBlockCategorySchema,
   TimeHmSchema,
   TutoringSessionModeSchema,
   TutoringSessionStatusSchema,
   UnderstandingLevelSchema,
+  WeekKeySchema,
+  WorkoutActivityTypeSchema,
+  WorkoutIntensitySchema,
 } from "./primitives.schema";
 import type { EntityTableName } from "./primitives.schema";
 
 /* ============================================================================
- * Pillar 1: Routine (timeBlocks, expenses, dailyVitals)
+ * Pillar 1: Routine (timeBlocks, dailyVitals) + Weekly Analytics Snapshots
  * ========================================================================== */
 
 export const TimeBlockItemSchema = z.object({
@@ -44,6 +51,8 @@ export const TimeBlockItemSchema = z.object({
   category: TimeBlockCategorySchema,
   completed: z.boolean(),
   note: z.string().max(1000).optional(),
+  recurrenceDays: z.array(DayOfWeekSchema).max(7).readonly().optional(),
+  recurringTemplateId: EntityIdSchema.optional(),
 });
 
 export const TimeBlockRecordBaseSchema =
@@ -51,30 +60,51 @@ export const TimeBlockRecordBaseSchema =
 export const TimeBlockRecordSchema = TimeBlockRecordBaseSchema;
 export const TimeBlockPatchSchema = TimeBlockRecordBaseSchema.partial();
 
-export const ExpenseItemSchema = z.object({
+export const HydrationLogEntrySchema = z.object({
   id: EntityIdSchema,
-  dateKey: DateKeySchema,
-  monthKey: MonthKeySchema,
-  amount: NonNegativeMoneySchema,
-  category: z.string().trim().min(1, "Danh mục chi tiêu không được rỗng").max(80),
-  note: z.string().max(400),
-  createdAt: EpochMsSchema,
+  loggedAt: EpochMsSchema,
+  timeHm: TimeHmSchema,
+  drinkType: HydrationDrinkTypeSchema,
+  volumeMl: z.number().int().min(30).max(2000),
+  hydrationFactor: z.number().min(0.5).max(1.5),
+  effectiveMl: z.number().int().min(0).max(3000),
+  caffeineMg: z.number().int().min(0).max(600),
 });
 
-export const ExpenseRecordBaseSchema =
-  ExpenseItemSchema.extend(SyncRecordMetaSchema.shape);
-export const ExpenseRecordSchema = ExpenseRecordBaseSchema;
-export const ExpensePatchSchema = ExpenseRecordBaseSchema.partial();
+export const WorkoutLogEntrySchema = z.object({
+  id: EntityIdSchema,
+  loggedAt: EpochMsSchema,
+  activityType: WorkoutActivityTypeSchema,
+  durationMin: z.number().int().min(5).max(360),
+  intensity: WorkoutIntensitySchema,
+  note: z.string().max(300).optional(),
+});
+
+export const FocusSessionEntrySchema = z.object({
+  id: EntityIdSchema,
+  completedAt: EpochMsSchema,
+  durationMin: z.number().int().min(1).max(240),
+  contextKind: FocusContextKindSchema,
+  contextId: EntityIdSchema.optional(),
+  contextLabel: z.string().trim().min(1).max(200),
+});
 
 export const DailyVitalsSchema = z.object({
   dateKey: DateKeySchema,
   waterMl: z.number().int().min(0).max(10_000),
+  caffeineMg: z.number().int().min(0).max(2_000).default(0),
+  drinkLogs: z.array(HydrationLogEntrySchema).max(60).readonly().default([]),
   sleepHours: z.number().min(0).max(24),
+  sleepBedtimeHm: TimeHmSchema.optional(),
+  sleepWakeHm: TimeHmSchema.optional(),
+  sleepQuality: UnderstandingLevelSchema.optional(),
+  sleepFeeling: SleepFeelingSchema.optional(),
+  sleepLateReason: SleepLateReasonSchema.nullable().optional(),
   workoutDone: z.boolean(),
+  workoutLogs: z.array(WorkoutLogEntrySchema).max(20).readonly().default([]),
   focusMinutes: z.number().int().min(0).max(10_000),
+  focusSessions: z.array(FocusSessionEntrySchema).max(60).readonly().default([]),
   streakDays: z.number().int().min(0).max(36_500),
-  dailyBudget: NonNegativeMoneySchema,
-  monthlyBudget: NonNegativeMoneySchema,
 });
 
 export function normalizeDailyVitalsId(
@@ -317,12 +347,86 @@ export const TutoringSessionPatchSchema =
   TutoringSessionRecordBaseSchema.partial();
 
 /* ============================================================================
- * 13-Table Schema Registry, Discriminated Union & Domain Record Map
+ * Pillar 5: Daily Snapshots (Sealed at 00:00 VN) & Weekly Reports (Unsealed Mon)
+ * ========================================================================== */
+
+export const PillarScoresSchema = z.object({
+  schedule: z.number().int().min(0).max(100),
+  focus: z.number().int().min(0).max(100),
+  sleep: z.number().int().min(0).max(100),
+  water: z.number().int().min(0).max(100),
+  workout: z.number().int().min(0).max(100),
+});
+
+export const FocusBreakdownBucketSchema = z.object({
+  label: z.string().min(1).max(200),
+  minutes: NonNegativeIntSchema,
+  kind: FocusContextKindSchema,
+});
+
+export const DailySnapshotItemSchema = z.object({
+  id: EntityIdSchema,
+  dateKey: DateKeySchema,
+  weekKey: WeekKeySchema,
+  status: z.enum(["live", "sealed"]),
+  sealedAt: EpochMsSchema,
+  overallScore: z.number().int().min(0).max(100),
+  pillars: PillarScoresSchema,
+  waterMl: NonNegativeIntSchema,
+  waterTargetMl: NonNegativeIntSchema,
+  caffeineMg: NonNegativeIntSchema,
+  sleepHours: z.number().min(0).max(24),
+  sleepGoalHours: z.number().min(4).max(12),
+  sleepQuality: UnderstandingLevelSchema.nullable(),
+  sleepLateReason: SleepLateReasonSchema.nullable(),
+  workoutDone: z.boolean(),
+  workoutMinutes: NonNegativeIntSchema,
+  focusMinutes: NonNegativeIntSchema,
+  focusBreakdown: z.array(FocusBreakdownBucketSchema).max(30).readonly(),
+  completedTasks: NonNegativeIntSchema,
+  totalTasks: NonNegativeIntSchema,
+});
+
+export const DailySnapshotRecordBaseSchema =
+  DailySnapshotItemSchema.extend(SyncRecordMetaSchema.shape);
+export const DailySnapshotRecordSchema = DailySnapshotRecordBaseSchema;
+export const DailySnapshotPatchSchema = DailySnapshotRecordBaseSchema.partial();
+
+export const WeeklyReportItemSchema = z.object({
+  id: EntityIdSchema,
+  weekKey: WeekKeySchema,
+  startDateKey: DateKeySchema,
+  endDateKey: DateKeySchema,
+  status: z.enum(["building", "ready", "reviewed"]),
+  generatedAt: EpochMsSchema,
+  reviewedAt: EpochMsSchema.nullable(),
+  overallScore: z.number().int().min(0).max(100),
+  previousWeekScore: z.number().int().min(0).max(100).nullable(),
+  pillars: PillarScoresSchema,
+  previousPillars: PillarScoresSchema.nullable(),
+  totalFocusMinutes: NonNegativeIntSchema,
+  avgSleepHours: z.number().min(0).max(24),
+  sleepDebtHours: z.number().min(-30).max(60),
+  avgWaterMl: NonNegativeIntSchema,
+  workoutDays: NonNegativeIntSchema,
+  workoutTotalMinutes: NonNegativeIntSchema,
+  scheduleCompletionPct: z.number().int().min(0).max(100),
+  focusByContext: z.array(FocusBreakdownBucketSchema).max(30).readonly(),
+  topLateReason: SleepLateReasonSchema.nullable(),
+  sealedDaysCount: z.number().int().min(0).max(7),
+});
+
+export const WeeklyReportRecordBaseSchema =
+  WeeklyReportItemSchema.extend(SyncRecordMetaSchema.shape);
+export const WeeklyReportRecordSchema = WeeklyReportRecordBaseSchema;
+export const WeeklyReportPatchSchema = WeeklyReportRecordBaseSchema.partial();
+
+/* ============================================================================
+ * 14-Table Schema Registry, Discriminated Union & Domain Record Map
  * ========================================================================== */
 
 export const ENTITY_RECORD_SCHEMAS = {
   timeBlocks: TimeBlockRecordSchema,
-  expenses: ExpenseRecordSchema,
   dailyVitals: DailyVitalsRecordSchema,
   courses: CourseScheduleRecordSchema,
   deadlines: AcademicDeadlineRecordSchema,
@@ -334,11 +438,12 @@ export const ENTITY_RECORD_SCHEMAS = {
   tutoringClasses: TutoringClassRecordSchema,
   tutoringSessions: TutoringSessionRecordSchema,
   mediaAttachments: MediaAttachmentRecordSchema,
+  dailySnapshots: DailySnapshotRecordSchema,
+  weeklyReports: WeeklyReportRecordSchema,
 } as const;
 
 export const ENTITY_PATCH_SCHEMAS = {
   timeBlocks: TimeBlockPatchSchema,
-  expenses: ExpensePatchSchema,
   dailyVitals: DailyVitalsPatchSchema,
   courses: CourseSchedulePatchSchema,
   deadlines: AcademicDeadlinePatchSchema,
@@ -350,6 +455,8 @@ export const ENTITY_PATCH_SCHEMAS = {
   tutoringClasses: TutoringClassPatchSchema,
   tutoringSessions: TutoringSessionPatchSchema,
   mediaAttachments: MediaAttachmentPatchSchema,
+  dailySnapshots: DailySnapshotPatchSchema,
+  weeklyReports: WeeklyReportPatchSchema,
 } as const;
 
 export const DiscriminatedEntityRecordSchema = z.discriminatedUnion(
@@ -358,10 +465,6 @@ export const DiscriminatedEntityRecordSchema = z.discriminatedUnion(
     z.object({
       entityTable: z.literal("timeBlocks"),
       record: TimeBlockRecordSchema,
-    }),
-    z.object({
-      entityTable: z.literal("expenses"),
-      record: ExpenseRecordSchema,
     }),
     z.object({
       entityTable: z.literal("dailyVitals"),
@@ -407,12 +510,19 @@ export const DiscriminatedEntityRecordSchema = z.discriminatedUnion(
       entityTable: z.literal("mediaAttachments"),
       record: MediaAttachmentRecordSchema,
     }),
+    z.object({
+      entityTable: z.literal("dailySnapshots"),
+      record: DailySnapshotRecordSchema,
+    }),
+    z.object({
+      entityTable: z.literal("weeklyReports"),
+      record: WeeklyReportRecordSchema,
+    }),
   ],
 );
 
 export const ValidatedEntityRecordSchema = z.union([
   TimeBlockRecordSchema,
-  ExpenseRecordSchema,
   DailyVitalsRecordSchema,
   CourseScheduleRecordSchema,
   AcademicDeadlineRecordSchema,
@@ -424,6 +534,8 @@ export const ValidatedEntityRecordSchema = z.union([
   TutoringClassRecordSchema,
   TutoringSessionRecordSchema,
   MediaAttachmentRecordSchema,
+  DailySnapshotRecordSchema,
+  WeeklyReportRecordSchema,
 ]);
 
 export function parseEntityRecordForTable<K extends EntityTableName>(
@@ -445,8 +557,14 @@ export function parseEntityPatchForTable<K extends EntityTableName>(
  * ========================================================================== */
 
 export type TimeBlockItem = Readonly<z.infer<typeof TimeBlockItemSchema>>;
-export type ExpenseItem = Readonly<z.infer<typeof ExpenseItemSchema>>;
+export type HydrationLogEntry = Readonly<z.infer<typeof HydrationLogEntrySchema>>;
+export type WorkoutLogEntry = Readonly<z.infer<typeof WorkoutLogEntrySchema>>;
+export type FocusSessionEntry = Readonly<z.infer<typeof FocusSessionEntrySchema>>;
 export type DailyVitals = Readonly<z.infer<typeof DailyVitalsSchema>>;
+export type PillarScores = Readonly<z.infer<typeof PillarScoresSchema>>;
+export type FocusBreakdownBucket = Readonly<z.infer<typeof FocusBreakdownBucketSchema>>;
+export type DailySnapshotItem = Readonly<z.infer<typeof DailySnapshotItemSchema>>;
+export type WeeklyReportItem = Readonly<z.infer<typeof WeeklyReportItemSchema>>;
 export type CourseScheduleItem = Readonly<
   z.infer<typeof CourseScheduleItemSchema>
 >;
@@ -474,9 +592,14 @@ export type TutoringSessionItem = Readonly<
 >;
 
 export type TimeBlockRecord = Readonly<z.infer<typeof TimeBlockRecordSchema>>;
-export type ExpenseRecord = Readonly<z.infer<typeof ExpenseRecordSchema>>;
 export type DailyVitalsRecord = Readonly<
   z.infer<typeof DailyVitalsRecordSchema>
+>;
+export type DailySnapshotRecord = Readonly<
+  z.infer<typeof DailySnapshotRecordSchema>
+>;
+export type WeeklyReportRecord = Readonly<
+  z.infer<typeof WeeklyReportRecordSchema>
 >;
 export type CourseScheduleRecord = Readonly<
   z.infer<typeof CourseScheduleRecordSchema>
@@ -502,7 +625,6 @@ export type TutoringSessionRecord = Readonly<
 
 export interface DomainTableRecordMap {
   readonly timeBlocks: TimeBlockRecord;
-  readonly expenses: ExpenseRecord;
   readonly dailyVitals: DailyVitalsRecord;
   readonly courses: CourseScheduleRecord;
   readonly deadlines: AcademicDeadlineRecord;
@@ -514,6 +636,8 @@ export interface DomainTableRecordMap {
   readonly tutoringClasses: TutoringClassRecord;
   readonly tutoringSessions: TutoringSessionRecord;
   readonly mediaAttachments: MediaAttachmentRecord;
+  readonly dailySnapshots: DailySnapshotRecord;
+  readonly weeklyReports: WeeklyReportRecord;
 }
 
 export type ValidatedEntityRecord = DomainTableRecordMap[EntityTableName];

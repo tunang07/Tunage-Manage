@@ -22,9 +22,9 @@ export const SUGGESTION_CHIPS_BY_TAB: Readonly<
   routine: {
     analytics: [
       {
-        label: "Chi tiêu hôm nay & tháng này",
+        label: "Nhịp sinh học & giấc ngủ tuần này",
         prompt:
-          "Tổng kết chi tiêu hôm nay và tháng này của mình, còn bao nhiêu trong hạn mức ngày?",
+          "Đánh giá nước uống, giấc ngủ và thời gian tập trung hôm nay của mình, gợi ý giờ ngủ phù hợp với lịch ngày mai.",
       },
       {
         label: "Kiểm tra lịch trùng 7 ngày tới",
@@ -34,13 +34,14 @@ export const SUGGESTION_CHIPS_BY_TAB: Readonly<
     ],
     quickCreate: [
       {
-        label: "Ghi nhanh khoản chi tiêu",
-        prompt: "Ghi khoản chi hôm nay: cà phê 45k và ăn trưa 40k.",
-      },
-      {
         label: "Xếp block tự học tối nay",
         prompt:
           "Tìm khung giờ trống tối nay và đề xuất 1 time block 90 phút để tự học.",
+      },
+      {
+        label: "Lịch tập thể thao tuần này",
+        prompt:
+          "Tìm 3 khe trống buổi chiều tuần này để xếp lịch vận động 45 phút.",
       },
     ],
   },

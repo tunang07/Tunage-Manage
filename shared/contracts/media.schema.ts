@@ -34,7 +34,6 @@ export const MediaParentModuleSchema = z.enum([
   "tutoring_session",
   "academic_course",
   "academic_deadline",
-  "routine_expense",
   "codelab_snippet",
 ]);
 

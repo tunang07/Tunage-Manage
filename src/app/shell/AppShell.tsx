@@ -8,27 +8,21 @@ import {
   useState,
 } from "react";
 import {
-  Bell,
-  BellRing,
+  BarChart3,
   BookOpen,
   CalendarClock,
   CalendarDays,
   ChevronDown,
   Download,
-  Fingerprint,
   GraduationCap,
   Plus,
   Search,
-  ShieldAlert,
   SlidersHorizontal,
   WifiOff,
   X,
 } from "lucide-react";
 import { Toaster } from "sonner";
-import {
-  sessionCoordinator,
-  useAuthSession,
-} from "@/auth/session-coordinator";
+import { useCloudAuth } from "@/auth/cloud-auth";
 import { InAppBrowserBanner } from "@/app/shell/InAppBrowserBanner";
 import { ShellErrorBoundary } from "@/app/shell/ShellErrorBoundary";
 import {
@@ -70,21 +64,13 @@ import { haptics } from "@/lib/haptics";
 import {
   clearAppBadgeSafe,
   pushManagerClient,
-  usePushClientState,
 } from "@/push/push-manager-client";
-import {
-  useLocalNotificationScheduler,
-  useNotificationCenter,
-} from "@/push/use-notification-center";
 import { usePWALifecycle } from "@/pwa/PWALifecycleProvider";
 import type { SwPushNavigateMessage } from "@/pwa/pwa-types";
 import { useTheme } from "@/pwa/theme";
+import { useWeeklyReportsQuery } from "@/queries/use-routine-queries";
 import { useSyncTelemetry } from "@/queries/use-sync-telemetry";
 import { useDeviceSettingsStore } from "@/stores/device-settings-store";
-import {
-  useNotificationCenterStore,
-  type NotificationTargetLink,
-} from "@/stores/notification-center-store";
 import { useUIShellStore } from "@/stores/ui-shell-store";
 import type { SettingsSectionId } from "@/stores/ui-shell-store";
 import type { QuickCaptureMode } from "@/types/domain";
@@ -120,35 +106,15 @@ const PWASettingsDrawer = lazy(() =>
     default: m.PWASettingsDrawer,
   })),
 );
-const PushNotificationDrawer = lazy(() =>
-  import("@/features/push-ui/push-notification-drawer").then((m) => ({
-    default: m.PushNotificationDrawer,
+const WeeklyReviewDrawer = lazy(() =>
+  import("@/features/analytics/WeeklyReviewDrawer").then((m) => ({
+    default: m.WeeklyReviewDrawer,
   })),
 );
 const QuickCaptureSheet = lazy(loadQuickCaptureSheet);
 const IOSInstallDrawer = lazy(() =>
   import("@/app/shell/IOSInstallDrawer").then((m) => ({
     default: m.IOSInstallDrawer,
-  })),
-);
-const TanageAuthGate = lazy(() =>
-  import("@/features/auth-ui/tanage-auth-gate").then((m) => ({
-    default: m.TanageAuthGate,
-  })),
-);
-const TanageLockScreen = lazy(() =>
-  import("@/features/auth-ui/tanage-lock-screen").then((m) => ({
-    default: m.TanageLockScreen,
-  })),
-);
-const PasskeyEnrollmentSheet = lazy(() =>
-  import("@/features/auth-ui/passkey-enrollment-sheet").then((m) => ({
-    default: m.PasskeyEnrollmentSheet,
-  })),
-);
-const ReauthRequiredSheet = lazy(() =>
-  import("@/features/auth-ui/reauth-required-sheet").then((m) => ({
-    default: m.ReauthRequiredSheet,
   })),
 );
 const TAChatSheet = lazy(() =>
@@ -167,15 +133,7 @@ const TAB_ICON_MAP: Record<TabId, typeof CalendarClock> = {
   tutoring: GraduationCap,
 };
 
-/**
- * Isolated Header Offline/Sync Chip: subscribes to `useSyncTelemetry()` locally
- * so IndexedDB outbox updates never re-render the entire AppShell tree.
- */
-const HeaderOfflineStatusChip = memo(function HeaderOfflineStatusChip({
-  onOpenSyncSettings,
-}: {
-  readonly onOpenSyncSettings: () => void;
-}) {
+const HeaderOfflineStatusChip = memo(function HeaderOfflineStatusChip() {
   const { connectivity } = usePWALifecycle();
   const syncTelemetry = useSyncTelemetry();
 
@@ -191,10 +149,7 @@ const HeaderOfflineStatusChip = memo(function HeaderOfflineStatusChip({
     syncTelemetry.badgeTone === "quarantined";
 
   return (
-    <button
-      type="button"
-      onClick={onOpenSyncSettings}
-      aria-label="Kiểm tra trạng thái kết nối"
+    <span
       className={cn(
         "inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-bold",
         isErrorTone
@@ -203,31 +158,24 @@ const HeaderOfflineStatusChip = memo(function HeaderOfflineStatusChip({
       )}
     >
       <WifiOff className="h-3 w-3" aria-hidden="true" />
-      <span>{isErrorTone ? "Lỗi sync" : "Offline"}</span>
-    </button>
+      <span>{isErrorTone ? "Đồng bộ chậm" : "Offline"}</span>
+    </span>
   );
 });
 
 /**
- * Isolated Header Bell Button: owns `useNotificationCenter()` + `usePushClientState()`
- * so 60s unread count refreshes never re-render AppShellInner or active views.
+ * Replaces the old Header Bell icon with the Weekly Review & Analytics button.
+ * Shows a subtle lime dot on Monday when an unreviewed WeeklyReport unseals.
  */
-const HeaderBellButton = memo(function HeaderBellButton({
-  syncTransportMode,
+const HeaderAnalyticsButton = memo(function HeaderAnalyticsButton({
   onOpen,
 }: {
-  readonly syncTransportMode: "hono_rpc" | "loopback";
   readonly onOpen: () => void;
 }) {
-  const pushState = usePushClientState();
-  const { unreadCount } = useNotificationCenter(true);
-  const localNotifEnabled = useNotificationCenterStore(
-    (s) => s.localPreferences.enabled,
+  const weeklyReportsQuery = useWeeklyReportsQuery();
+  const hasReadyWeeklyReport = (weeklyReportsQuery.data ?? []).some(
+    (r) => r.status === "ready",
   );
-
-  const isBellActive =
-    (syncTransportMode === "hono_rpc" && pushState.isSubscribedOnThisDevice) ||
-    (syncTransportMode === "loopback" && localNotifEnabled);
 
   return (
     <button
@@ -236,47 +184,22 @@ const HeaderBellButton = memo(function HeaderBellButton({
         haptics.tick();
         onOpen();
       }}
-      aria-label={
-        unreadCount > 0
-          ? `Thông báo và nhắc lịch (${unreadCount} chưa đọc)`
-          : "Thông báo và nhắc lịch"
-      }
+      aria-label="Tổng kết ngày và tuần"
       className={cn(
         shellIconButtonVariants({ tone: "glass" }),
         "relative min-h-[40px] min-w-[40px]",
       )}
     >
-      {isBellActive ? (
-        <BellRing className="h-[18px] w-[18px] text-primary dark:text-accent-lime" />
-      ) : (
-        <Bell className="h-[18px] w-[18px]" aria-hidden="true" />
-      )}
-      {unreadCount > 0 && (
+      <BarChart3 className="h-[18px] w-[18px]" aria-hidden="true" />
+      {hasReadyWeeklyReport && (
         <span
           aria-hidden="true"
-          className="tanage-tabular absolute -top-1 -right-1 flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-alert-coral px-1 font-mono text-[10px] leading-none font-extrabold text-white ring-2 ring-canvas"
-        >
-          {unreadCount > 9 ? "9+" : unreadCount}
-        </span>
+          className="absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-accent-lime ring-2 ring-canvas"
+        />
       )}
     </button>
   );
 });
-
-/**
- * Zero-DOM Foreground Local Reminder Scheduler Host so its domain/Pomodoro
- * subscriptions never trigger AppShellInner re-renders.
- */
-const LocalNotificationSchedulerHost = memo(
-  function LocalNotificationSchedulerHost({
-    onNavigate,
-  }: {
-    readonly onNavigate: (target: NotificationTargetLink) => void;
-  }) {
-    useLocalNotificationScheduler(onNavigate);
-    return null;
-  },
-);
 
 interface AppShellInnerProps {
   readonly shellRootRef: React.RefObject<HTMLDivElement | null>;
@@ -284,6 +207,7 @@ interface AppShellInnerProps {
 
 function AppShellInner({ shellRootRef }: AppShellInnerProps) {
   const { resolvedTheme } = useTheme();
+  const auth = useCloudAuth();
   const {
     env,
     needRefresh,
@@ -296,12 +220,7 @@ function AppShellInner({ shellRootRef }: AppShellInnerProps) {
   } = usePWALifecycle();
 
   const { isOverlayOpen, isKeyboardOpen } = useShellPortal();
-  const authSession = useAuthSession();
-  const syncTransportMode = useDeviceSettingsStore((s) => s.syncTransportMode);
   const effectiveGpuSaver = useDeviceSettingsStore((s) => s.gpuSaverMode);
-  const isLocked = useDeviceSettingsStore((s) => s.isLocked);
-  const customPinEnabled = useDeviceSettingsStore((s) => s.customPinEnabled);
-  const setLocked = useDeviceSettingsStore((s) => s.setLocked);
 
   const quickAddGridOpen = useUIShellStore((s) => s.quickAddGridOpen);
   const setQuickAddGridOpen = useUIShellStore((s) => s.setQuickAddGridOpen);
@@ -309,14 +228,13 @@ function AppShellInner({ shellRootRef }: AppShellInnerProps) {
   const openQuickCaptureStore = useUIShellStore((s) => s.openQuickCapture);
   const setQuickCaptureOpen = useUIShellStore((s) => s.setQuickCaptureOpen);
   const triggerDeepLink = useUIShellStore((s) => s.triggerDeepLink);
-  const setSubTab = useUIShellStore((s) => s.setSubTab);
   const settingsOpen = useUIShellStore((s) => s.settingsDrawerOpen);
   const settingsInitialSection = useUIShellStore(
     (s) => s.settingsInitialSection,
   );
   const setSettingsOpen = useUIShellStore((s) => s.setSettingsDrawerOpen);
-  const pushDrawerOpen = useUIShellStore((s) => s.pushDrawerOpen);
-  const setPushDrawerOpen = useUIShellStore((s) => s.setPushDrawerOpen);
+  const weeklyReviewOpen = useUIShellStore((s) => s.weeklyReviewOpen);
+  const setWeeklyReviewOpen = useUIShellStore((s) => s.setWeeklyReviewOpen);
   const iosGuideOpen = useUIShellStore((s) => s.iosGuideOpen);
   const setIosGuideOpen = useUIShellStore((s) => s.setIosGuideOpen);
   const chatSheetOpen = useUIShellStore((s) => s.chatSheetOpen);
@@ -341,13 +259,11 @@ function AppShellInner({ shellRootRef }: AppShellInnerProps) {
     };
   });
 
-  // Track first-ever open of heavy overlays so closed sheets cost 0ms on cold boot
-  // while keeping exit animations smooth after they have been opened once
   const [mountedOverlays, setMountedOverlays] = useState({
     quickAdd: false,
     quickCapture: false,
     settings: false,
-    pushDrawer: false,
+    weeklyReview: false,
     iosGuide: false,
     chatSheet: false,
   });
@@ -357,14 +273,14 @@ function AppShellInner({ shellRootRef }: AppShellInnerProps) {
       const nextQuickAdd = prev.quickAdd || quickAddGridOpen;
       const nextQuickCapture = prev.quickCapture || quickCaptureState.open;
       const nextSettings = prev.settings || settingsOpen;
-      const nextPushDrawer = prev.pushDrawer || pushDrawerOpen;
+      const nextWeeklyReview = prev.weeklyReview || weeklyReviewOpen;
       const nextIosGuide = prev.iosGuide || iosGuideOpen;
       const nextChatSheet = prev.chatSheet || chatSheetOpen;
       if (
         nextQuickAdd === prev.quickAdd &&
         nextQuickCapture === prev.quickCapture &&
         nextSettings === prev.settings &&
-        nextPushDrawer === prev.pushDrawer &&
+        nextWeeklyReview === prev.weeklyReview &&
         nextIosGuide === prev.iosGuide &&
         nextChatSheet === prev.chatSheet
       ) {
@@ -374,7 +290,7 @@ function AppShellInner({ shellRootRef }: AppShellInnerProps) {
         quickAdd: nextQuickAdd,
         quickCapture: nextQuickCapture,
         settings: nextSettings,
-        pushDrawer: nextPushDrawer,
+        weeklyReview: nextWeeklyReview,
         iosGuide: nextIosGuide,
         chatSheet: nextChatSheet,
       };
@@ -382,13 +298,12 @@ function AppShellInner({ shellRootRef }: AppShellInnerProps) {
   }, [
     chatSheetOpen,
     iosGuideOpen,
-    pushDrawerOpen,
     quickAddGridOpen,
     quickCaptureState.open,
     settingsOpen,
+    weeklyReviewOpen,
   ]);
 
-  // Idle-preload sibling tab chunks & quick capture so first tab tap is instant
   useEffect(() => {
     const preload = () => {
       void loadRoutineView();
@@ -429,18 +344,29 @@ function AppShellInner({ shellRootRef }: AppShellInnerProps) {
   }, [effectiveGpuSaver, isOverlayOpen, shellRootRef]);
 
   useEffect(() => {
-    if (
-      syncTransportMode === "hono_rpc" &&
-      authSession.status === "authenticated_live"
-    ) {
+    if (auth.phase === "authenticated") {
       void pushManagerClient.prefetchPrerequisites();
     }
-  }, [authSession.status, syncTransportMode]);
+  }, [auth.phase]);
+
+  const applyDeepLinkFromSearch = useCallback(
+    (rawSearch: string) => {
+      const params = new URLSearchParams(rawSearch);
+      const openTarget = params.get("open");
+      if (openTarget === "weekly-review") {
+        setWeeklyReviewOpen(true);
+      } else if (openTarget === "profile") {
+        setSettingsOpen(true, "profile");
+      }
+    },
+    [setSettingsOpen, setWeeklyReviewOpen],
+  );
 
   useEffect(() => {
     const normalized = parseTabFromSearch(window.location.search);
+    applyDeepLinkFromSearch(window.location.search);
     const params = new URLSearchParams(window.location.search);
-    if (params.get("tab") !== normalized) {
+    if (params.get("tab") !== normalized || params.has("open")) {
       window.history.replaceState(
         window.history.state,
         "",
@@ -449,11 +375,12 @@ function AppShellInner({ shellRootRef }: AppShellInnerProps) {
     }
     setActiveTab(normalized);
     void clearAppBadgeSafe();
-  }, []);
+  }, [applyDeepLinkFromSearch]);
 
   useEffect(() => {
     const applyTabFromSearch = (rawSearch: string, syncHistory: boolean) => {
       const next = parseTabFromSearch(rawSearch);
+      applyDeepLinkFromSearch(rawSearch);
       if (syncHistory) {
         const nextUrl = buildTabUrl(next);
         if (window.location.search !== `?tab=${next}`) {
@@ -511,13 +438,13 @@ function AppShellInner({ shellRootRef }: AppShellInnerProps) {
               const parsed = new URL(launchParams.targetURL);
               applyTabFromSearch(parsed.search, true);
             } catch {
-              // Ignore malformed launch URL
+              // Ignore
             }
           }
           void clearAppBadgeSafe();
         });
       } catch {
-        // Ignore launchQueue registration errors
+        // Ignore
       }
     }
 
@@ -529,7 +456,7 @@ function AppShellInner({ shellRootRef }: AppShellInnerProps) {
         navigator.serviceWorker.removeEventListener("message", handleSwMessage);
       }
     };
-  }, []);
+  }, [applyDeepLinkFromSearch]);
 
   const handleSelectTab = useCallback(
     (nextTab: TabId) => {
@@ -571,13 +498,11 @@ function AppShellInner({ shellRootRef }: AppShellInnerProps) {
     spotlightRef.current?.openWithSyncFocus();
   }, []);
 
-  const effectiveLocked = isLocked && customPinEnabled;
-
   const { isPulling, isPullReady, pullIndicatorRef, pullHandlers } =
     usePullToSearch(
       mainScrollRef,
       handleTriggerSyncSpotlight,
-      effectiveLocked || isOverlayOpen || spotlightOpen,
+      isOverlayOpen || spotlightOpen,
     );
 
   const handleSpotlightNavigate = useCallback(
@@ -593,25 +518,6 @@ function AppShellInner({ shellRootRef }: AppShellInnerProps) {
       handleSelectTab(result.tab);
     },
     [handleSelectTab, triggerDeepLink],
-  );
-
-  const handleNavigateNotification = useCallback(
-    (target: NotificationTargetLink) => {
-      if (target.entityKind && target.entityId) {
-        triggerDeepLink({
-          tab: target.tab,
-          subTab: target.subTab,
-          dateKey: target.dateKey,
-          dayOfWeek: target.dayOfWeek,
-          entityKind: target.entityKind,
-          entityId: target.entityId,
-        });
-      } else if (target.subTab) {
-        setSubTab(target.tab, target.subTab);
-      }
-      handleSelectTab(target.tab);
-    },
-    [handleSelectTab, setSubTab, triggerDeepLink],
   );
 
   const handleRequestCreateTutoringClass = useCallback(() => {
@@ -631,17 +537,13 @@ function AppShellInner({ shellRootRef }: AppShellInnerProps) {
     () => handleSelectTab("tutoring"),
     [handleSelectTab],
   );
-  const handleOpenSyncSettings = useCallback(
-    () => setSettingsOpen(true, "sync"),
-    [setSettingsOpen],
-  );
   const handleOpenSettingsSectionFromChat = useCallback(
     (section: SettingsSectionId) => setSettingsOpen(true, section),
     [setSettingsOpen],
   );
-  const handleOpenPushDrawer = useCallback(
-    () => setPushDrawerOpen(true),
-    [setPushDrawerOpen],
+  const handleOpenWeeklyReview = useCallback(
+    () => setWeeklyReviewOpen(true),
+    [setWeeklyReviewOpen],
   );
   const handleOpenIosGuide = useCallback(
     () => setIosGuideOpen(true),
@@ -651,45 +553,18 @@ function AppShellInner({ shellRootRef }: AppShellInnerProps) {
     (next: boolean) => setSettingsOpen(next),
     [setSettingsOpen],
   );
-  const handleUnlock = useCallback(() => setLocked(false), [setLocked]);
 
   const activeTabDef = TABS.find((t) => t.id === activeTab) ?? TABS[0]!;
   const shortTodayLabel = formatDateKeyWithWeekdayVN(getTodayDateKeyVN());
-
-  const isCanvasInert = effectiveLocked || isOverlayOpen;
-
-  const showAuthGate =
-    syncTransportMode === "hono_rpc" &&
-    (authSession.status === "unauthenticated" ||
-      (authSession.status === "booting" && authSession.user === null));
-
-  if (showAuthGate) {
-    return (
-      <>
-        <Suspense fallback={<ShimmerSkeleton rows={4} />}>
-          <TanageAuthGate />
-        </Suspense>
-        <ManualCopyFallbackSheet />
-        <Toaster
-          theme={resolvedTheme}
-          position="top-center"
-          offset="calc(env(safe-area-inset-top, 0px) + 10px)"
-          mobileOffset="calc(env(safe-area-inset-top, 0px) + 10px)"
-          toastOptions={{
-            className:
-              "rounded-2xl border border-border-glass bg-surface-solid text-text-main shadow-xl",
-          }}
-        />
-      </>
-    );
-  }
+  const hasSettingsBadge =
+    needRefresh ||
+    (auth.user?.role === "admin" && auth.pendingUsersCount > 0);
 
   return (
     <>
       <div
         id="tanage-app-canvas"
-        inert={isCanvasInert}
-        aria-hidden={effectiveLocked}
+        inert={isOverlayOpen}
         className="flex min-h-0 flex-1 flex-col overflow-hidden bg-canvas"
       >
         <div
@@ -697,25 +572,21 @@ function AppShellInner({ shellRootRef }: AppShellInnerProps) {
           className="tanage-safe-top w-full shrink-0 bg-canvas"
         />
 
-        {/* 1. Compact 1-Row Top Header (~54px) */}
+        {/* 1. Compact Top Header */}
         <header className="tanage-glass-chrome tanage-chrome tanage-safe-x z-30 shrink-0 border-b border-border-glass py-2">
           <div className="flex items-center justify-between gap-2">
-            {/* Left: Current Tab Title + Short Date + Conditional Offline Dot */}
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2">
                 <h1 className="truncate text-[17px] leading-tight font-extrabold tracking-tight text-text-main">
                   {activeTabDef.label}
                 </h1>
-                <HeaderOfflineStatusChip
-                  onOpenSyncSettings={handleOpenSyncSettings}
-                />
+                <HeaderOfflineStatusChip />
               </div>
               <p className="tanage-tabular mt-0.5 truncate text-[12px] font-medium text-text-muted">
                 {shortTodayLabel}
               </p>
             </div>
 
-            {/* Right: Active Pomodoro Chip (only when running) + 3 Clean Icons */}
             <div className="flex shrink-0 items-center gap-1.5">
               <TanageDynamicPill />
 
@@ -734,19 +605,16 @@ function AppShellInner({ shellRootRef }: AppShellInnerProps) {
                 <Search className="h-[18px] w-[18px]" aria-hidden="true" />
               </button>
 
-              <HeaderBellButton
-                syncTransportMode={syncTransportMode}
-                onOpen={handleOpenPushDrawer}
-              />
+              {/* Replaces Bell: Weekly Summary & Today Rhythm */}
+              <HeaderAnalyticsButton onOpen={handleOpenWeeklyReview} />
 
-              {/* TA-Bot 3D AI Assistant Button — positioned directly left of Settings */}
               <button
                 type="button"
                 onClick={() => {
                   haptics.tick();
                   setChatSheetOpen(true);
                 }}
-                aria-label="Mở Trợ lý AI TA-Bot"
+                aria-label="Mở TA-Bot"
                 className="tanage-chrome relative flex h-[44px] w-[44px] shrink-0 items-center justify-center rounded-2xl p-0 transition-transform duration-200 hover:scale-105 active:scale-94"
               >
                 <BotMascot
@@ -772,7 +640,7 @@ function AppShellInner({ shellRootRef }: AppShellInnerProps) {
                   className="h-[18px] w-[18px]"
                   aria-hidden="true"
                 />
-                {needRefresh && (
+                {hasSettingsBadge && (
                   <span
                     aria-hidden="true"
                     className="absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-accent-lime ring-2 ring-canvas"
@@ -781,28 +649,6 @@ function AppShellInner({ shellRootRef }: AppShellInnerProps) {
               </button>
             </div>
           </div>
-
-          {syncTransportMode === "hono_rpc" && authSession.reauthRequired && (
-            <button
-              type="button"
-              onClick={() => {
-                haptics.threshold();
-                sessionCoordinator.setReauthSheetOpen(true);
-              }}
-              className="tanage-chrome mt-2 flex min-h-[40px] w-full items-center justify-between gap-2 rounded-2xl border border-highlight-gold/65 bg-highlight-gold/15 px-3 py-1.5 text-left"
-            >
-              <div className="flex min-w-0 flex-1 items-center gap-2">
-                <ShieldAlert className="h-4 w-4 shrink-0 text-highlight-gold" />
-                <span className="truncate text-[12px] font-bold text-text-main">
-                  Phiên đăng nhập đã hết hạn
-                </span>
-              </div>
-              <span className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-accent-lime px-2.5 py-1 text-[11px] font-bold text-accent-lime-foreground">
-                <Fingerprint className="h-3.5 w-3.5" />
-                <span>Đăng nhập lại</span>
-              </span>
-            </button>
-          )}
         </header>
 
         {env.isInAppBrowser && env.inAppBrowserName && (
@@ -887,7 +733,6 @@ function AppShellInner({ shellRootRef }: AppShellInnerProps) {
                     <RoutineView
                       onOpenQuickCapture={handleOpenQuickCapture}
                       onOpenScheduleTab={handleOpenScheduleTab}
-                      onNavigateNotification={handleNavigateNotification}
                     />
                   </div>
                 )}
@@ -924,12 +769,12 @@ function AppShellInner({ shellRootRef }: AppShellInnerProps) {
         </main>
 
         <UpdateToast
-          visible={needRefresh && !isKeyboardOpen && !effectiveLocked}
+          visible={needRefresh && !isKeyboardOpen}
           onApply={applyUpdate}
           onDismiss={dismissUpdateToast}
         />
 
-        {/* 3. Symmetric Bottom Navigation (or Compact Keyboard Done Bar when typing in main views like GPA) */}
+        {/* 3. Symmetric Bottom Navigation */}
         {isKeyboardOpen ? (
           !isOverlayOpen && (
             <div
@@ -988,10 +833,8 @@ function AppShellInner({ shellRootRef }: AppShellInnerProps) {
                 );
               })}
 
-              {/* Center Quick-Add Button -> Clean 2x2 Grid Sheet */}
               <button
                 type="button"
-                disabled={effectiveLocked}
                 onClick={() => {
                   haptics.tick();
                   setQuickAddGridOpen(true);
@@ -1031,9 +874,6 @@ function AppShellInner({ shellRootRef }: AppShellInnerProps) {
         )}
       </div>
 
-      <LocalNotificationSchedulerHost onNavigate={handleNavigateNotification} />
-
-      {/* 2x2 Quick Add Grid Sheet */}
       {(mountedOverlays.quickAdd || quickAddGridOpen) && (
         <QuickAddGridSheet
           open={quickAddGridOpen}
@@ -1058,17 +898,13 @@ function AppShellInner({ shellRootRef }: AppShellInnerProps) {
             initialSection={settingsInitialSection}
             onOpenChange={handleSettingsOpenChange}
             onOpenIOSGuide={handleOpenIosGuide}
-            onNavigateNotification={handleNavigateNotification}
           />
         )}
 
-        {(mountedOverlays.pushDrawer || pushDrawerOpen) && (
-          <PushNotificationDrawer
-            open={pushDrawerOpen}
-            onOpenChange={setPushDrawerOpen}
-            onOpenIOSGuide={handleOpenIosGuide}
-            onOpenSyncSettings={handleOpenSyncSettings}
-            onNavigateTarget={handleNavigateNotification}
+        {(mountedOverlays.weeklyReview || weeklyReviewOpen) && (
+          <WeeklyReviewDrawer
+            open={weeklyReviewOpen}
+            onOpenChange={setWeeklyReviewOpen}
           />
         )}
 
@@ -1088,13 +924,6 @@ function AppShellInner({ shellRootRef }: AppShellInnerProps) {
             onOpenSettingsSection={handleOpenSettingsSectionFromChat}
           />
         )}
-
-        {syncTransportMode === "hono_rpc" && <PasskeyEnrollmentSheet />}
-        {syncTransportMode === "hono_rpc" && <ReauthRequiredSheet />}
-
-        {effectiveLocked && (
-          <TanageLockScreen isLocked={effectiveLocked} onUnlock={handleUnlock} />
-        )}
       </Suspense>
 
       <ManualCopyFallbackSheet />
@@ -1106,7 +935,6 @@ function AppShellInner({ shellRootRef }: AppShellInnerProps) {
         onNavigateResult={handleSpotlightNavigate}
       />
 
-      {/* Always top-center so Toast never overlaps card action buttons */}
       <Toaster
         theme={resolvedTheme}
         position="top-center"

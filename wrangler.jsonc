@@ -1,0 +1,36 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "tanage",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-12-19",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "tanage-db",
+      "database_id": "94feb595-7bfa-4b34-a471-2d69e7a5b352",
+      "migrations_dir": "d1/migrations"
+    }
+  ],
+  "triggers": {
+    "crons": ["* * * * *"]
+  },
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  },
+  "vars": {
+    "APP_VERSION": "2.0.0",
+    "VAPID_SUBJECT": "mailto:tuan2k7hy@gmail.com",
+    "AI_PRIMARY_PROVIDER": "gemini",
+    "GEMINI_MODEL": "gemini-3.5-flash-lite,gemini-3-flash-preview,gemini-3.1-flash-lite"
+  }
+}

@@ -8,10 +8,10 @@ import type {
   AcademicDeadlineRecord,
   AccountRole,
   CourseScheduleRecord,
+  DailySnapshotRecord,
   DailyVitalsRecord,
   DomainTableRecordMap,
   EntityTableName,
-  ExpenseRecord,
   FlashcardRecord,
   GradeSimPresetRecord,
   MediaAttachmentRecord,
@@ -28,6 +28,7 @@ import type {
   TutoringClassRecord,
   TutoringSessionRecord,
   ValidatedEntityRecord,
+  WeeklyReportRecord,
 } from "../../shared/contracts";
 import type {
   SyncJournalPort,
@@ -568,8 +569,9 @@ export class FileJournalStore implements SyncJournalPort {
 
     const tenant = this.tenants.get(userId);
     const timeBlocks: TimeBlockRecord[] = [];
-    const expenses: ExpenseRecord[] = [];
     const dailyVitals: DailyVitalsRecord[] = [];
+    const dailySnapshots: DailySnapshotRecord[] = [];
+    const weeklyReports: WeeklyReportRecord[] = [];
     const courses: CourseScheduleRecord[] = [];
     const deadlines: AcademicDeadlineRecord[] = [];
     const gradeSimPresets: GradeSimPresetRecord[] = [];
@@ -587,11 +589,14 @@ export class FileJournalStore implements SyncJournalPort {
           case "timeBlocks":
             timeBlocks.push(env.record as TimeBlockRecord);
             break;
-          case "expenses":
-            expenses.push(env.record as ExpenseRecord);
-            break;
           case "dailyVitals":
             dailyVitals.push(env.record as DailyVitalsRecord);
+            break;
+          case "dailySnapshots":
+            dailySnapshots.push(env.record as DailySnapshotRecord);
+            break;
+          case "weeklyReports":
+            weeklyReports.push(env.record as WeeklyReportRecord);
             break;
           case "courses":
             courses.push(env.record as CourseScheduleRecord);
@@ -631,8 +636,9 @@ export class FileJournalStore implements SyncJournalPort {
       userId,
       serverCursor: tenant ? tenant.serverCursor : 0,
       timeBlocks,
-      expenses,
       dailyVitals,
+      dailySnapshots,
+      weeklyReports,
       courses,
       deadlines,
       gradeSimPresets,

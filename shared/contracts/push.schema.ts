@@ -45,6 +45,7 @@ export const NotificationPreferencesSchema = z.object({
   preClassLeadMinutes: PreClassLeadMinutesSchema.default(15),
   pomodoroPushEnabled: z.boolean().default(true),
   deadlineAndTuitionAlerts: z.boolean().default(true),
+  healthNudgesEnabled: z.boolean().default(true),
   weeklySundayDigest: z.boolean().default(true),
   quietHours: QuietHoursSchema,
 });
@@ -54,6 +55,7 @@ export const DEFAULT_NOTIFICATION_PREFERENCES: NotificationPreferences = {
   preClassLeadMinutes: 15,
   pomodoroPushEnabled: true,
   deadlineAndTuitionAlerts: true,
+  healthNudgesEnabled: true,
   weeklySundayDigest: true,
   quietHours: {
     enabled: true,
@@ -98,10 +100,14 @@ export const TestPushBellRequestSchema = z.object({
 export const DeclarativePushKindSchema = z.enum([
   "pomodoro_done",
   "class_reminder",
+  "schedule_reminder",
   "tutoring_reminder",
   "deadline_alert",
   "tuition_due",
+  "health_hydration",
+  "health_bedtime",
   "weekly_digest",
+  "admin_approval",
   "test_bell",
 ]);
 
@@ -161,8 +167,9 @@ export const AtRiskCourseSummarySchema = z.object({
 export const ServerExecutiveDigestSchema = z.object({
   generatedAt: z.number().int(),
   weekRangeLabel: z.string(),
-  totalSpentWeek: z.number(),
-  budgetRemainingToday: z.number(),
+  avgSleepHoursWeek: z.number().default(0),
+  hydrationGoalDaysWeek: z.number().int().default(0),
+  workoutDaysWeek: z.number().int().default(0),
   focusMinutesWeek: z.number(),
   atRiskCourses: z.array(AtRiskCourseSummarySchema),
   upcomingDeadlines48h: z.number().int(),

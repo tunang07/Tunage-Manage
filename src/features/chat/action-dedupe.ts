@@ -1,9 +1,7 @@
-import { normalizeExpenseCategoryToCanonical } from "../../../shared/contracts";
 import type { ChatProposedAction } from "../../../shared/contracts";
 import type {
   AcademicDeadlineRecord,
   CourseScheduleRecord,
-  ExpenseRecord,
   SnippetBugRecord,
   TimeBlockRecord,
   TutoringClassRecord,
@@ -32,10 +30,6 @@ export interface DedupeReferenceData {
   readonly timeBlocks: readonly Pick<
     TimeBlockRecord,
     "id" | "dateKey" | "startTimeHm" | "durationMin" | "title" | "deletedAt"
-  >[];
-  readonly expenses: readonly Pick<
-    ExpenseRecord,
-    "id" | "dateKey" | "amount" | "category" | "note" | "deletedAt"
   >[];
   readonly tutoringSessions: readonly Pick<
     TutoringSessionRecord,
@@ -95,23 +89,6 @@ export function detectDuplicateAction(
   ref: DedupeReferenceData,
 ): { readonly suspectedDuplicate: boolean; readonly duplicateReason: string | null } {
   switch (action.type) {
-    case "log_expense": {
-      const found = ref.expenses.find((exp) => {
-        if (exp.deletedAt !== null) return false;
-        if (exp.dateKey !== action.dateKey) return false;
-        if (exp.amount !== action.amount) return false;
-        const expCat = normalizeExpenseCategoryToCanonical(exp.category);
-        return expCat === action.category || textsLookSimilar(exp.note, action.note);
-      });
-      if (found) {
-        return {
-          suspectedDuplicate: true,
-          duplicateReason: `Đã có khoản chi ${found.amount.toLocaleString("vi-VN")}đ ("${found.note}") ngày ${found.dateKey}.`,
-        };
-      }
-      return { suspectedDuplicate: false, duplicateReason: null };
-    }
-
     case "create_time_block": {
       const targetStart = parseHmToMinutes(action.startTimeHm);
       const found = ref.timeBlocks.find((tb) => {

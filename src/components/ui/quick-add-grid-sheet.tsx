@@ -1,4 +1,4 @@
-import { CalendarDays, GraduationCap, Users, Wallet } from "lucide-react";
+import { CalendarDays, GraduationCap, Users } from "lucide-react";
 import { MobileBottomSheet } from "@/components/ui/mobile-bottom-sheet";
 import { haptics } from "@/lib/haptics";
 import type { QuickCaptureMode } from "@/types/domain";
@@ -13,22 +13,15 @@ const GRID_ITEMS: readonly {
   readonly mode: QuickCaptureMode;
   readonly title: string;
   readonly subtitle: string;
-  readonly icon: typeof Wallet;
+  readonly icon: typeof CalendarDays;
   readonly accentClass: string;
 }[] = [
-  {
-    mode: "expense",
-    title: "Chi tiêu",
-    subtitle: "Ghi nhanh khoản chi",
-    icon: Wallet,
-    accentClass: "bg-accent-lime/20 text-primary dark:text-accent-lime",
-  },
   {
     mode: "schedule",
     title: "Lịch trình",
     subtitle: "Thêm khung giờ mới",
     icon: CalendarDays,
-    accentClass: "bg-primary/15 text-primary dark:bg-primary/40 dark:text-primary-foreground",
+    accentClass: "bg-accent-lime/20 text-primary dark:text-accent-lime",
   },
   {
     mode: "academic",
@@ -42,7 +35,7 @@ const GRID_ITEMS: readonly {
     title: "Ca dạy",
     subtitle: "Xếp buổi dạy thêm",
     icon: Users,
-    accentClass: "bg-alert-coral/15 text-alert-coral",
+    accentClass: "bg-primary/15 text-primary dark:bg-primary/40 dark:text-primary-foreground",
   },
 ] as const;
 
@@ -56,9 +49,8 @@ export function QuickAddGridSheet({
       open={open}
       onOpenChange={onOpenChange}
       title="Thêm mới"
-      description="Chọn mục bạn muốn điền ngay"
     >
-      <div className="grid grid-cols-2 gap-3 pb-2">
+      <div className="grid grid-cols-3 gap-2.5 pb-2">
         {GRID_ITEMS.map((item) => {
           const Icon = item.icon;
           return (
@@ -70,18 +62,18 @@ export function QuickAddGridSheet({
                 onOpenChange(false);
                 onSelectMode(item.mode);
               }}
-              className="tanage-chrome tanage-glass-card flex min-h-[108px] flex-col items-start justify-between rounded-3xl p-4 text-left transition-transform active:scale-97"
+              className="tanage-chrome tanage-glass-card flex min-h-[112px] flex-col items-start justify-between rounded-3xl p-3.5 text-left transition-transform active:scale-97"
             >
               <span
-                className={`flex h-11 w-11 items-center justify-center rounded-2xl ${item.accentClass}`}
+                className={`flex h-10 w-10 items-center justify-center rounded-2xl ${item.accentClass}`}
               >
                 <Icon className="h-5 w-5" aria-hidden="true" />
               </span>
               <div className="mt-3">
-                <p className="text-[15px] font-bold text-text-main">
+                <p className="text-[14px] font-bold text-text-main">
                   {item.title}
                 </p>
-                <p className="mt-0.5 text-[12px] text-text-muted">
+                <p className="mt-0.5 text-[11px] leading-snug text-text-muted">
                   {item.subtitle}
                 </p>
               </div>

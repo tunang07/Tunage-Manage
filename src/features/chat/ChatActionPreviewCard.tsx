@@ -10,18 +10,14 @@ import {
   Pencil,
   Plus,
   Trash2,
-  Wallet,
   X,
 } from "lucide-react";
 import {
-  CHAT_EXPENSE_CATEGORIES,
-  CHAT_EXPENSE_CATEGORY_LABELS,
   CHAT_MAX_DEADLINE_SUBTASKS,
   CHAT_SNIPPET_TECH_TAGS,
   CHAT_TIME_BLOCK_CATEGORIES,
 } from "../../../shared/contracts";
 import type {
-  ChatExpenseCategory,
   ChatProposedAction,
   ChatSsotContext,
   CodeTechTag,
@@ -109,12 +105,6 @@ function getActionMeta(action: ChatProposedAction): {
         badgeClass:
           "bg-primary/15 text-primary dark:bg-accent-lime/15 dark:text-accent-lime",
       };
-    case "log_expense":
-      return {
-        label: "Chi tiêu",
-        Icon: Wallet,
-        badgeClass: "bg-highlight-gold/18 text-highlight-gold",
-      };
     case "schedule_tutoring_session":
       return {
         label:
@@ -179,24 +169,6 @@ export function ChatActionPreviewCard({
               {formatDateKeyWithWeekdayVN(action.dateKey)} ·{" "}
               {action.startTimeHm} ({action.durationMin}p) ·{" "}
               {TIME_BLOCK_CATEGORY_LABELS[action.category]}
-            </p>
-          </div>
-        );
-
-      case "log_expense":
-        return (
-          <div className="space-y-1">
-            <div className="flex items-baseline justify-between gap-2">
-              <p className="text-[13px] font-bold text-text-main">
-                {maskSensitiveChatText(action.note, privacyMode)}
-              </p>
-              <span className="tanage-tabular shrink-0 font-mono text-[13px] font-extrabold text-highlight-gold">
-                {maskSensitiveAmount(formatVnd(action.amount), privacyMode)}
-              </span>
-            </div>
-            <p className="tanage-tabular text-[11.5px] text-text-muted">
-              {CHAT_EXPENSE_CATEGORY_LABELS[action.category]} ·{" "}
-              {formatDateKeyWithWeekdayVN(action.dateKey)}
             </p>
           </div>
         );
@@ -436,69 +408,6 @@ export function ChatActionPreviewCard({
                 ))}
               </select>
             </div>
-          </div>
-        );
-
-      case "log_expense":
-        return (
-          <div className="mt-2 space-y-2 border-t border-border-glass/70 pt-2">
-            <input
-              type="text"
-              aria-label="Ghi chú chi tiêu"
-              value={action.note}
-              onChange={(e) =>
-                onUpdateAction(draft.draftId, {
-                  ...action,
-                  note: e.target.value,
-                })
-              }
-              className={inputCls}
-            />
-            <div className="grid grid-cols-2 gap-2">
-              <input
-                type="number"
-                min={1000}
-                step={1000}
-                aria-label="Số tiền VNĐ"
-                value={action.amount}
-                onChange={(e) => {
-                  const val = Number.parseInt(e.target.value, 10);
-                  if (Number.isFinite(val) && val > 0) {
-                    onUpdateAction(draft.draftId, { ...action, amount: val });
-                  }
-                }}
-                className={inputCls}
-              />
-              <select
-                aria-label="Danh mục chi tiêu"
-                value={action.category}
-                onChange={(e) =>
-                  onUpdateAction(draft.draftId, {
-                    ...action,
-                    category: e.target.value as ChatExpenseCategory,
-                  })
-                }
-                className={inputCls}
-              >
-                {CHAT_EXPENSE_CATEGORIES.map((cat) => (
-                  <option key={cat} value={cat}>
-                    {CHAT_EXPENSE_CATEGORY_LABELS[cat]}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <input
-              type="date"
-              aria-label="Ngày chi tiêu"
-              value={action.dateKey}
-              onChange={(e) =>
-                onUpdateAction(draft.draftId, {
-                  ...action,
-                  dateKey: e.target.value,
-                })
-              }
-              className={inputCls}
-            />
           </div>
         );
 

@@ -137,7 +137,7 @@ export class AppErrorBoundary extends Component<
               </h1>
               <p className="mt-1 text-xs leading-relaxed text-text-muted">
                 Hệ thống cứu hộ đã chặn sự cố kịp thời. Toàn bộ dữ liệu học tập,
-                chi tiêu và lịch dạy trong{" "}
+                nhịp sống và lịch dạy trong{" "}
                 <strong className="font-semibold text-text-main">
                   TanageDB
                 </strong>{" "}

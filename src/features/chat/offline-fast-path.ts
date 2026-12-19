@@ -1,5 +1,4 @@
 import type {
-  ChatExpenseCategory,
   ChatProposedAction,
   ChatSsotContext,
   CodeTechTag,
@@ -35,7 +34,6 @@ const ANALYSIS_INTENT_KEYWORDS = [
   "còn nợ",
   "thu nhập",
   "doanh thu",
-  "ngân sách",
   "còn bao nhiêu",
 ] as const;
 
@@ -175,87 +173,6 @@ function parseTimeRangeOrSingle(line: string): {
   };
 }
 
-function parseVietnameseMoneyVnd(line: string): {
-  readonly amount: number;
-  readonly matchedRaw: string;
-} | null {
-  const endBoundary = "(?=$|[\\s.,;:!?)\\}\\]\"'])";
-
-  // 1. Millions: 1.5tr, 2tr, 1,2 triệu
-  const trMatch = new RegExp(
-    `\\b(\\d+(?:[.,]\\d{1,2})?)\\s*(?:tr|triệu|trieu)${endBoundary}`,
-    "i",
-  ).exec(line);
-  if (trMatch) {
-    const val = Number.parseFloat(trMatch[1]!.replace(",", "."));
-    const amount = Math.round(val * 1_000_000);
-    if (amount >= 1_000 && amount <= 500_000_000) {
-      return { amount, matchedRaw: trMatch[0] };
-    }
-  }
-
-  // 2. Thousands shorthand: 35k, 45.5k, 120K, 50nghin
-  const kMatch = new RegExp(
-    `\\b(\\d+(?:[.,]\\d{1,2})?)\\s*(?:k|nghìn|nghin|ngàn|ngan)${endBoundary}`,
-    "i",
-  ).exec(line);
-  if (kMatch) {
-    const val = Number.parseFloat(kMatch[1]!.replace(",", "."));
-    const amount = Math.round(val * 1_000);
-    if (amount >= 1_000 && amount <= 500_000_000) {
-      return { amount, matchedRaw: kMatch[0] };
-    }
-  }
-
-  // 3. Formatted or explicit VND: 45.000đ, 45,000 vnd, 50000d (Unicode-safe boundary after đ)
-  const vndMatch = new RegExp(
-    `\\b(\\d{1,3}(?:[.,]\\d{3})+|\\d{4,9})\\s*(?:đồng|dong|vnđ|vnd|đ|d)${endBoundary}`,
-    "i",
-  ).exec(line);
-  if (vndMatch) {
-    const digits = vndMatch[1]!.replace(/[.,]/g, "");
-    const amount = Number.parseInt(digits, 10);
-    if (amount >= 1_000 && amount <= 500_000_000) {
-      return { amount, matchedRaw: vndMatch[0] };
-    }
-  }
-
-  return null;
-}
-
-function inferExpenseCategory(line: string): ChatExpenseCategory {
-  const lower = stripVietnameseTones(line);
-  if (
-    /\b(ca phe|cafe|coffee|tra sua|highland|phuc long|matcha|bac xiu|latte)\b/.test(
-      lower,
-    )
-  ) {
-    return "coffee";
-  }
-  if (
-    /\b(xang|gui xe|grab|be|xanh sm|xe buyt|bus|sua xe|rua xe|ve xe)\b/.test(
-      lower,
-    )
-  ) {
-    return "transport";
-  }
-  if (
-    /\b(sach|in an|photo|giao trinh|tai lieu|vo|but|khoa hoc|hoc phi|udemy)\b/.test(
-      lower,
-    )
-  ) {
-    return "study";
-  }
-  if (
-    /\b(an|com|pho|bun|banh mi|mi tom|trua|sang|toi|lau|nuong|do an|tra da|nuoc suoi|sieu thi|snack)\b/.test(
-      lower,
-    )
-  ) {
-    return "food";
-  }
-  return "living";
-}
-
 function inferTimeBlockCategory(line: string): TimeBlockCategory {
   const lower = stripVietnameseTones(line);
   if (/\b(code|lap trinh|react|typescript|rust|sql|dsa|bug|deploy|dev|api)\b/.test(lower)) {
@@ -303,19 +220,6 @@ function inferSnippetTag(langHint: string, body: string): CodeTechTag {
     return "DSA";
   }
   return "TypeScript";
-}
-
-function cleanExpenseNote(line: string, matchedMoney: string): string {
-  const stripped = line
-    .replace(matchedMoney, " ")
-    .replace(
-      /\b(?:chi|mua|trả|tra|hết|het|tốn|ton|hôm qua|hom qua|hôm nay|hom nay|ngày mai|ngay mai)\b/gi,
-      " ",
-    )
-    .replace(/^[-•*\s:,]+|[-•*\s:,]+$/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
-  return stripped.length > 0 ? stripped : line.trim();
 }
 
 /**
@@ -451,22 +355,7 @@ export function parseOfflineFastPath(
       continue;
     }
 
-    // 4. Expense line (money detected & not a time-only line)
-    const money = parseVietnameseMoneyVnd(line);
-    if (money) {
-      const category = inferExpenseCategory(line);
-      const note = cleanExpenseNote(line, money.matchedRaw);
-      actions.push({
-        type: "log_expense",
-        amount: money.amount,
-        category,
-        note: note.slice(0, 400),
-        dateKey,
-      });
-      continue;
-    }
-
-    // 5. Time block line (time HH:mm or HHhMM + non-empty task description)
+    // 4. Time block line (time HH:mm or HHhMM + non-empty task description)
     const timeInfo = parseTimeRangeOrSingle(line);
     if (timeInfo) {
       const title = line

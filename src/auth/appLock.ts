@@ -44,33 +44,15 @@ export const FILE_PICKER_GRACE_MS = 90_000; // 90 seconds
  * - `5`: Sau 5 phút (mặc định)
  * - `-1`: Chỉ khóa khi khởi chạy lại app mới (dựa vào `sessionStorage` `LIVE_SESSION_MARKER`)
  */
-export type AutoLockTimeoutMin = 0 | 1 | 5 | -1;
+export type AutoLockTimeoutMin = 0 | 1 | 5 | 15 | -1;
 
 export const AUTO_LOCK_TIMEOUT_OPTIONS: ReadonlyArray<{
-  readonly value: AutoLockTimeoutMin;
+  readonly value: 1 | 5 | 15;
   readonly label: string;
-  readonly description: string;
 }> = [
-  {
-    value: 0,
-    label: "Ngay lập tức",
-    description: "Khóa ngay khi ẩn ứng dụng hoặc chuyển app",
-  },
-  {
-    value: 1,
-    label: "Sau 1 phút",
-    description: "Tự động khóa sau 1 phút ở chế độ nền",
-  },
-  {
-    value: 5,
-    label: "Sau 5 phút",
-    description: "Cân bằng bảo mật và tiện lợi (mặc định)",
-  },
-  {
-    value: -1,
-    label: "Khi mở lại app",
-    description: "Chỉ khóa khi khởi chạy lại phiên ứng dụng mới",
-  },
+  { value: 1, label: "1 phút" },
+  { value: 5, label: "5 phút" },
+  { value: 15, label: "15 phút" },
 ] as const;
 
 export interface AppLockConfig {
@@ -79,7 +61,7 @@ export interface AppLockConfig {
 }
 
 export const DEFAULT_APP_LOCK_CONFIG: AppLockConfig = {
-  enabled: true,
+  enabled: false,
   timeoutMin: 5,
 };
 
@@ -130,7 +112,7 @@ function getDefaultStorageEnv(): StorageEnv {
 }
 
 function isValidTimeoutMin(value: unknown): value is AutoLockTimeoutMin {
-  return value === 0 || value === 1 || value === 5 || value === -1;
+  return value === 0 || value === 1 || value === 5 || value === 15 || value === -1;
 }
 
 /* ============================================================================

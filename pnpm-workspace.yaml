@@ -16,4 +16,5 @@ minimumReleaseAgeExclude:
 allowBuilds:
   esbuild: true
   sharp: true
+  workerd: true
   msgpackr-extract: false

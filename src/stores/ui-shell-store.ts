@@ -9,7 +9,6 @@ export interface QuickCaptureUIState {
 
 export type DeepLinkEntityKind =
   | "timeBlock"
-  | "expense"
   | "course"
   | "deadline"
   | "tutoringClass"
@@ -29,9 +28,9 @@ export type SettingsSectionId =
   | "profile"
   | "appearance"
   | "notifications"
-  | "sync"
+  | "security"
   | "backup"
-  | "app";
+  | "version";
 
 export interface UIShellState {
   readonly activeSubTabs: Record<PillarTabId, string>;
@@ -47,7 +46,7 @@ export interface UIShellState {
   readonly sheetSnapPoint: number | string | null;
   readonly settingsDrawerOpen: boolean;
   readonly settingsInitialSection: SettingsSectionId | null;
-  readonly pushDrawerOpen: boolean;
+  readonly weeklyReviewOpen: boolean;
   readonly iosGuideOpen: boolean;
   readonly chatSheetOpen: boolean;
   readonly createClassSignal: number;
@@ -76,7 +75,7 @@ export interface UIShellState {
     open: boolean,
     initialSection?: SettingsSectionId | null,
   ) => void;
-  readonly setPushDrawerOpen: (open: boolean) => void;
+  readonly setWeeklyReviewOpen: (open: boolean) => void;
   readonly setIosGuideOpen: (open: boolean) => void;
   readonly setChatSheetOpen: (open: boolean) => void;
   readonly triggerCreateClassSignal: () => void;
@@ -104,14 +103,14 @@ export const useUIShellStore = create<UIShellState>((set) => ({
   quickAddGridOpen: false,
   quickCaptureState: {
     open: false,
-    mode: "expense",
+    mode: "schedule",
   },
   pendingDeepLink: null,
   activeClassSheetId: null,
   sheetSnapPoint: null,
   settingsDrawerOpen: false,
   settingsInitialSection: null,
-  pushDrawerOpen: false,
+  weeklyReviewOpen: false,
   iosGuideOpen: false,
   chatSheetOpen: false,
   createClassSignal: 0,
@@ -205,7 +204,7 @@ export const useUIShellStore = create<UIShellState>((set) => ({
       settingsInitialSection: open ? initialSection : null,
     }),
 
-  setPushDrawerOpen: (open) => set({ pushDrawerOpen: open }),
+  setWeeklyReviewOpen: (open) => set({ weeklyReviewOpen: open }),
 
   setIosGuideOpen: (open) => set({ iosGuideOpen: open }),
 
@@ -239,14 +238,14 @@ export const useUIShellStore = create<UIShellState>((set) => ({
       quickAddGridOpen: false,
       quickCaptureState: {
         open: false,
-        mode: "expense",
+        mode: "schedule",
       },
       pendingDeepLink: null,
       activeClassSheetId: null,
       sheetSnapPoint: null,
       settingsDrawerOpen: false,
       settingsInitialSection: null,
-      pushDrawerOpen: false,
+      weeklyReviewOpen: false,
       iosGuideOpen: false,
       chatSheetOpen: false,
       createClassSignal: 0,
