@@ -501,14 +501,22 @@ self.addEventListener("push", (rawEvent: PushEvent) => {
         }
       }
 
-      const showOptions: NotificationOptions = {
+      interface CrossOsNotificationOptions extends NotificationOptions {
+        readonly renotify?: boolean;
+        readonly vibrate?: readonly number[];
+      }
+
+      const showOptions: CrossOsNotificationOptions = {
         body: normalized.body,
         lang: normalized.lang,
         dir: normalized.dir,
         icon: normalized.icon,
         badge: normalized.badge,
         silent: false,
-        ...(normalized.tag ? { tag: normalized.tag } : {}),
+        vibrate: [200, 90, 200],
+        // Per Notifications spec, `renotify: true` requires `tag` and ensures
+        // Android Chrome (Samsung/Oppo) wakes lock screen & chimes on recurring tags.
+        ...(normalized.tag ? { tag: normalized.tag, renotify: true } : {}),
         data: {
           targetPath: normalized.targetPath,
           kind: normalized.kind,
