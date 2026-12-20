@@ -48,6 +48,13 @@ export interface DeviceSettingsData {
 export interface DeviceSettingsStore extends DeviceSettingsData {
   readonly setDisplayName: (name: string) => void;
   readonly setWaterGoalMl: (goalMl: number) => void;
+  readonly updateHealthGoals: (patch: {
+    readonly displayName?: string;
+    readonly waterGoalMl?: number;
+    readonly sleepGoalHours?: number;
+    readonly workoutGoalDays?: number;
+    readonly weightKg?: number;
+  }) => void;
   readonly syncProfileFromCloud: (profile: {
     readonly displayName: string;
     readonly school: string;
@@ -127,6 +134,30 @@ export const useDeviceSettingsStore = create<DeviceSettingsStore>()(
         set({
           waterGoalMl: Math.max(500, Math.min(6000, Math.round(goalMl))),
         }),
+
+      updateHealthGoals: (patch) =>
+        set((state) => ({
+          displayName:
+            patch.displayName !== undefined
+              ? patch.displayName.trim().slice(0, 60) || state.displayName
+              : state.displayName,
+          waterGoalMl:
+            patch.waterGoalMl !== undefined
+              ? Math.max(500, Math.min(6000, Math.round(patch.waterGoalMl)))
+              : state.waterGoalMl,
+          sleepGoalHours:
+            patch.sleepGoalHours !== undefined
+              ? Math.max(4, Math.min(12, Math.round(patch.sleepGoalHours * 2) / 2))
+              : state.sleepGoalHours,
+          workoutGoalDays:
+            patch.workoutGoalDays !== undefined
+              ? Math.max(1, Math.min(7, Math.round(patch.workoutGoalDays)))
+              : state.workoutGoalDays,
+          weightKg:
+            patch.weightKg !== undefined
+              ? Math.max(30, Math.min(180, Math.round(patch.weightKg * 10) / 10))
+              : state.weightKg,
+        })),
 
       syncProfileFromCloud: (profile) =>
         set({

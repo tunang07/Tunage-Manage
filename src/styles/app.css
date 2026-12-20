@@ -28,16 +28,18 @@
 }
 
 /* ============================================================================
- * Executive Emerald & Electric Lime Glass — Light Mode Tokens
+ * Executive Emerald & Soft Pastel Glass — Light Mode Tokens
  * ========================================================================== */
 :root {
-  --tanage-canvas: #f3f8f5;
-  --tanage-stage: #e4eee8;
-  --tanage-surface-glass: rgba(255, 255, 255, 0.88);
-  --tanage-surface-chrome: rgba(243, 248, 245, 0.94);
+  --tanage-canvas: #eef6f2;
+  --tanage-stage: #dfece6;
+  --tanage-surface-glass: rgba(255, 255, 255, 0.78);
+  --tanage-surface-chrome: rgba(240, 248, 244, 0.88);
   --tanage-surface-solid: #ffffff;
   --tanage-surface-subtle: rgba(22, 74, 56, 0.06);
-  --tanage-border-glass: rgba(22, 74, 56, 0.11);
+  --tanage-border-glass: rgba(22, 74, 56, 0.12);
+  --tanage-card-highlight: rgba(255, 255, 255, 0.72);
+  --tanage-card-shadow: 0 8px 24px -14px rgba(15, 45, 34, 0.14);
   --tanage-primary: #164a38;
   --tanage-primary-foreground: #f7fbf9;
   --tanage-accent-lime: #c2f038;
@@ -61,26 +63,29 @@
 }
 
 /* ============================================================================
- * Executive Emerald & Electric Lime Glass — Dark Mode Tokens (Default)
+ * Emerald Night Ambient Glass — Dark Mode Tokens (Default)
+ * Lifted deep emerald-teal base + luminous frosted glass layers (never flat black)
  * ========================================================================== */
 .dark {
-  --tanage-canvas: #0a1310;
-  --tanage-stage: #050a08;
-  --tanage-surface-glass: rgba(17, 32, 27, 0.88);
-  --tanage-surface-chrome: rgba(10, 19, 16, 0.94);
-  --tanage-surface-solid: #11201b;
-  --tanage-surface-subtle: rgba(198, 244, 50, 0.07);
-  --tanage-border-glass: rgba(198, 244, 50, 0.14);
-  --tanage-primary: #1f634b;
-  --tanage-primary-foreground: #ecf5f1;
+  --tanage-canvas: #0f1c18;
+  --tanage-stage: #091310;
+  --tanage-surface-glass: rgba(24, 44, 38, 0.74);
+  --tanage-surface-chrome: rgba(15, 29, 25, 0.84);
+  --tanage-surface-solid: #162923;
+  --tanage-surface-subtle: rgba(180, 238, 200, 0.08);
+  --tanage-border-glass: rgba(164, 232, 200, 0.16);
+  --tanage-card-highlight: rgba(255, 255, 255, 0.07);
+  --tanage-card-shadow: 0 12px 32px -18px rgba(0, 0, 0, 0.56);
+  --tanage-primary: #227056;
+  --tanage-primary-foreground: #eef8f4;
   --tanage-accent-lime: #c6f432;
   --tanage-accent-lime-foreground: #091712;
   --tanage-highlight-gold: #ecc96b;
   --tanage-alert-coral: #f07449;
-  --tanage-text-main: #eaf3ee;
-  --tanage-text-muted: #8fa99f;
-  --tanage-shadow-shell: 0 28px 80px -24px rgba(0, 0, 0, 0.72);
-  --tanage-shadow-fab: 0 12px 28px -6px rgba(198, 244, 50, 0.32);
+  --tanage-text-main: #edf6f2;
+  --tanage-text-muted: #98b4a9;
+  --tanage-shadow-shell: 0 28px 80px -24px rgba(0, 0, 0, 0.68);
+  --tanage-shadow-fab: 0 12px 28px -6px rgba(198, 244, 50, 0.34);
 }
 
 /* ============================================================================
@@ -184,24 +189,372 @@
 
 .tanage-glass-chrome {
   background-color: var(--tanage-surface-chrome);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(14px) saturate(130%);
+  -webkit-backdrop-filter: blur(14px) saturate(130%);
   contain: layout style;
 }
 
 .tanage-glass-card {
   background-color: var(--tanage-surface-glass);
   border: 1px solid var(--tanage-border-glass);
+  box-shadow:
+    inset 0 1px 0 var(--tanage-card-highlight),
+    var(--tanage-card-shadow);
+  backdrop-filter: blur(10px) saturate(120%);
+  -webkit-backdrop-filter: blur(10px) saturate(120%);
   contain: layout style;
 }
 
-/* Dynamic GPU Blur Budgeting: drop backdrop-filter on chrome behind overlays or in GPU Saver mode */
+/* ============================================================================
+ * Ambient Tab-Aware Aurora Canvas & Semantic Soft-Tint Frosted Glass Blocks
+ * Subtle pastel washes (~8–14%) that harmonize with Emerald Night & Light Mist
+ * ========================================================================== */
+.tanage-ambient-canvas {
+  background-color: var(--tanage-canvas);
+  background-image:
+    radial-gradient(
+      90% 42% at 10% 0%,
+      rgba(52, 211, 153, 0.13) 0%,
+      transparent 65%
+    ),
+    radial-gradient(
+      85% 40% at 92% 16%,
+      rgba(56, 189, 248, 0.11) 0%,
+      transparent 62%
+    ),
+    radial-gradient(
+      80% 45% at 50% 100%,
+      rgba(129, 140, 248, 0.09) 0%,
+      transparent 68%
+    );
+  transition: background-image 260ms ease;
+}
+
+.tanage-ambient-canvas[data-active-tab="schedule"] {
+  background-image:
+    radial-gradient(
+      90% 42% at 8% 0%,
+      rgba(198, 244, 50, 0.11) 0%,
+      transparent 62%
+    ),
+    radial-gradient(
+      85% 42% at 94% 18%,
+      rgba(56, 189, 248, 0.12) 0%,
+      transparent 64%
+    ),
+    radial-gradient(
+      85% 45% at 35% 100%,
+      rgba(167, 139, 250, 0.09) 0%,
+      transparent 68%
+    );
+}
+
+.tanage-ambient-canvas[data-active-tab="academics"] {
+  background-image:
+    radial-gradient(
+      90% 42% at 12% 0%,
+      rgba(96, 165, 250, 0.13) 0%,
+      transparent 64%
+    ),
+    radial-gradient(
+      82% 40% at 92% 16%,
+      rgba(236, 201, 107, 0.11) 0%,
+      transparent 62%
+    ),
+    radial-gradient(
+      80% 44% at 45% 100%,
+      rgba(240, 116, 73, 0.08) 0%,
+      transparent 68%
+    );
+}
+
+.tanage-ambient-canvas[data-active-tab="tutoring"] {
+  background-image:
+    radial-gradient(
+      90% 42% at 10% 0%,
+      rgba(52, 211, 153, 0.14) 0%,
+      transparent 64%
+    ),
+    radial-gradient(
+      85% 42% at 92% 18%,
+      rgba(236, 201, 107, 0.12) 0%,
+      transparent 62%
+    ),
+    radial-gradient(
+      85% 44% at 40% 100%,
+      rgba(45, 212, 191, 0.09) 0%,
+      transparent 68%
+    );
+}
+
+.dark .tanage-ambient-canvas {
+  background-image:
+    radial-gradient(
+      95% 46% at 10% 0%,
+      rgba(45, 212, 191, 0.15) 0%,
+      transparent 62%
+    ),
+    radial-gradient(
+      85% 42% at 92% 14%,
+      rgba(56, 189, 248, 0.13) 0%,
+      transparent 60%
+    ),
+    radial-gradient(
+      85% 48% at 50% 100%,
+      rgba(129, 140, 248, 0.11) 0%,
+      transparent 65%
+    );
+}
+
+.dark .tanage-ambient-canvas[data-active-tab="schedule"] {
+  background-image:
+    radial-gradient(
+      95% 44% at 10% 0%,
+      rgba(198, 244, 50, 0.12) 0%,
+      transparent 60%
+    ),
+    radial-gradient(
+      85% 42% at 94% 16%,
+      rgba(56, 189, 248, 0.14) 0%,
+      transparent 62%
+    ),
+    radial-gradient(
+      85% 46% at 30% 100%,
+      rgba(167, 139, 250, 0.12) 0%,
+      transparent 66%
+    );
+}
+
+.dark .tanage-ambient-canvas[data-active-tab="academics"] {
+  background-image:
+    radial-gradient(
+      95% 44% at 12% 0%,
+      rgba(96, 165, 250, 0.16) 0%,
+      transparent 62%
+    ),
+    radial-gradient(
+      84% 42% at 92% 16%,
+      rgba(236, 201, 107, 0.13) 0%,
+      transparent 60%
+    ),
+    radial-gradient(
+      82% 46% at 45% 100%,
+      rgba(240, 116, 73, 0.10) 0%,
+      transparent 66%
+    );
+}
+
+.dark .tanage-ambient-canvas[data-active-tab="tutoring"] {
+  background-image:
+    radial-gradient(
+      95% 46% at 10% 0%,
+      rgba(52, 211, 153, 0.16) 0%,
+      transparent 62%
+    ),
+    radial-gradient(
+      86% 42% at 92% 16%,
+      rgba(236, 201, 107, 0.14) 0%,
+      transparent 60%
+    ),
+    radial-gradient(
+      85% 46% at 40% 100%,
+      rgba(45, 212, 191, 0.12) 0%,
+      transparent 66%
+    );
+}
+
+/* Frosted elevated bottom sheets & drawers with gentle emerald-teal luminance */
+.tanage-sheet-surface {
+  background-color: var(--tanage-surface-solid);
+  background-image:
+    radial-gradient(
+      95% 32% at 14% 0%,
+      rgba(52, 211, 153, 0.11) 0%,
+      transparent 65%
+    ),
+    radial-gradient(
+      80% 28% at 88% 0%,
+      rgba(56, 189, 248, 0.08) 0%,
+      transparent 62%
+    );
+}
+
+.dark .tanage-sheet-surface {
+  background-color: rgba(20, 38, 32, 0.95);
+  background-image:
+    radial-gradient(
+      95% 36% at 14% 0%,
+      rgba(45, 212, 191, 0.14) 0%,
+      transparent 66%
+    ),
+    radial-gradient(
+      80% 30% at 88% 0%,
+      rgba(56, 189, 248, 0.10) 0%,
+      transparent 62%
+    );
+  backdrop-filter: blur(16px) saturate(125%);
+  -webkit-backdrop-filter: blur(16px) saturate(125%);
+}
+
+/* Semantic Soft-Tint Frosted Surfaces (Light Mode) */
+.tanage-tint-emerald {
+  background-image: linear-gradient(
+    145deg,
+    rgba(16, 185, 129, 0.11) 0%,
+    rgba(255, 255, 255, 0.78) 100%
+  );
+  border-color: rgba(16, 185, 129, 0.24);
+}
+
+.tanage-tint-sky {
+  background-image: linear-gradient(
+    145deg,
+    rgba(14, 165, 233, 0.12) 0%,
+    rgba(255, 255, 255, 0.78) 100%
+  );
+  border-color: rgba(14, 165, 233, 0.25);
+}
+
+.tanage-tint-indigo {
+  background-image: linear-gradient(
+    145deg,
+    rgba(99, 102, 241, 0.11) 0%,
+    rgba(255, 255, 255, 0.78) 100%
+  );
+  border-color: rgba(99, 102, 241, 0.24);
+}
+
+.tanage-tint-amber {
+  background-image: linear-gradient(
+    145deg,
+    rgba(245, 158, 11, 0.12) 0%,
+    rgba(255, 255, 255, 0.78) 100%
+  );
+  border-color: rgba(245, 158, 11, 0.26);
+}
+
+.tanage-tint-gold {
+  background-image: linear-gradient(
+    145deg,
+    rgba(217, 155, 38, 0.13) 0%,
+    rgba(255, 255, 255, 0.78) 100%
+  );
+  border-color: rgba(217, 155, 38, 0.28);
+}
+
+.tanage-tint-coral {
+  background-image: linear-gradient(
+    145deg,
+    rgba(229, 99, 56, 0.11) 0%,
+    rgba(255, 255, 255, 0.78) 100%
+  );
+  border-color: rgba(229, 99, 56, 0.26);
+}
+
+.tanage-tint-violet {
+  background-image: linear-gradient(
+    145deg,
+    rgba(139, 92, 246, 0.11) 0%,
+    rgba(255, 255, 255, 0.78) 100%
+  );
+  border-color: rgba(139, 92, 246, 0.24);
+}
+
+.tanage-tint-teal {
+  background-image: linear-gradient(
+    145deg,
+    rgba(20, 184, 166, 0.12) 0%,
+    rgba(255, 255, 255, 0.78) 100%
+  );
+  border-color: rgba(20, 184, 166, 0.25);
+}
+
+/* Semantic Soft-Tint Frosted Surfaces (Emerald Night Dark Mode) */
+.dark .tanage-tint-emerald {
+  background-image: linear-gradient(
+    145deg,
+    rgba(52, 211, 153, 0.14) 0%,
+    rgba(22, 43, 37, 0.72) 100%
+  );
+  border-color: rgba(52, 211, 153, 0.26);
+}
+
+.dark .tanage-tint-sky {
+  background-image: linear-gradient(
+    145deg,
+    rgba(56, 189, 248, 0.15) 0%,
+    rgba(21, 39, 44, 0.74) 100%
+  );
+  border-color: rgba(56, 189, 248, 0.28);
+}
+
+.dark .tanage-tint-indigo {
+  background-image: linear-gradient(
+    145deg,
+    rgba(129, 140, 248, 0.15) 0%,
+    rgba(25, 34, 48, 0.74) 100%
+  );
+  border-color: rgba(129, 140, 248, 0.28);
+}
+
+.dark .tanage-tint-amber {
+  background-image: linear-gradient(
+    145deg,
+    rgba(251, 191, 36, 0.14) 0%,
+    rgba(39, 38, 28, 0.74) 100%
+  );
+  border-color: rgba(251, 191, 36, 0.26);
+}
+
+.dark .tanage-tint-gold {
+  background-image: linear-gradient(
+    145deg,
+    rgba(236, 201, 107, 0.15) 0%,
+    rgba(37, 40, 30, 0.74) 100%
+  );
+  border-color: rgba(236, 201, 107, 0.28);
+}
+
+.dark .tanage-tint-coral {
+  background-image: linear-gradient(
+    145deg,
+    rgba(240, 116, 73, 0.14) 0%,
+    rgba(42, 30, 31, 0.74) 100%
+  );
+  border-color: rgba(240, 116, 73, 0.28);
+}
+
+.dark .tanage-tint-violet {
+  background-image: linear-gradient(
+    145deg,
+    rgba(167, 139, 250, 0.14) 0%,
+    rgba(31, 32, 46, 0.74) 100%
+  );
+  border-color: rgba(167, 139, 250, 0.26);
+}
+
+.dark .tanage-tint-teal {
+  background-image: linear-gradient(
+    145deg,
+    rgba(45, 212, 191, 0.15) 0%,
+    rgba(20, 42, 40, 0.74) 100%
+  );
+  border-color: rgba(45, 212, 191, 0.28);
+}
+
+/* Dynamic GPU Blur Budgeting: drop backdrop-filter on chrome/cards behind overlays or in GPU Saver mode */
 #tanage-shell-root[data-overlay-open="true"] .tanage-glass-chrome,
 #tanage-shell-root[data-gpu-saver="true"] .tanage-glass-chrome,
+#tanage-shell-root[data-gpu-saver="true"] .tanage-glass-card,
+#tanage-shell-root[data-gpu-saver="true"] .tanage-sheet-surface,
 #tanage-shell-root[data-overlay-open="true"] .tanage-blur-budget,
 #tanage-shell-root[data-gpu-saver="true"] .tanage-blur-budget {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
+}
+
+#tanage-shell-root[data-overlay-open="true"] .tanage-glass-chrome,
+#tanage-shell-root[data-gpu-saver="true"] .tanage-glass-chrome {
   background-color: var(--tanage-surface-solid);
 }
 

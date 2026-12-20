@@ -98,7 +98,7 @@ export function MobileBottomSheet({
           <Drawer.Popup
             data-tanage-sheet-popup="true"
             className={cn(
-              "tanage-drawer-popup pointer-events-auto flex w-full flex-col overflow-hidden rounded-t-[28px] border-t border-border-glass bg-surface-solid text-text-main shadow-2xl focus:outline-none",
+              "tanage-drawer-popup tanage-sheet-surface pointer-events-auto flex w-full flex-col overflow-hidden rounded-t-[28px] border-t border-border-glass text-text-main shadow-2xl focus:outline-none",
               hasSnapPoints && !isKeyboardOpen ? "h-[90dvh]" : "h-auto",
               popupClassName,
             )}

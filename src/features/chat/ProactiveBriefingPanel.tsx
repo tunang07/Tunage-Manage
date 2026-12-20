@@ -302,10 +302,10 @@ export function ProactiveBriefingPanel({
             className={cn(
               "rounded-2xl border p-3 transition-colors",
               card.severity === "urgent"
-                ? "border-alert-coral/35 bg-alert-coral/8"
+                ? "tanage-tint-coral"
                 : card.severity === "warning"
-                  ? "border-highlight-gold/40 bg-highlight-gold/8"
-                  : "border-border-glass bg-surface-subtle/60",
+                  ? "tanage-tint-gold"
+                  : "tanage-tint-teal",
             )}
           >
             <div className="flex items-center justify-between gap-2">

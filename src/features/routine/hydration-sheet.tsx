@@ -72,7 +72,7 @@ export function HydrationSheet({
     >
       <div className="space-y-4 pb-2">
         {/* Compact Today Summary */}
-        <div className="flex items-center justify-between rounded-2xl border border-border-glass bg-surface-subtle/60 px-3.5 py-2.5">
+        <div className="tanage-tint-sky flex items-center justify-between rounded-2xl border px-3.5 py-2.5">
           <div>
             <p className="tanage-tabular text-[16px] font-extrabold text-text-main">
               {vitals.waterMl} / {targetMl} ml

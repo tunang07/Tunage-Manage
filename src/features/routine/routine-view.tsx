@@ -295,7 +295,7 @@ export function RoutineView({
     <div className="space-y-4 pb-6">
       {/* Monday Unfinished Task Rollover Prompt */}
       {unfinishedLastWeekBlocks.length > 0 && (
-        <section className="tanage-glass-card rounded-[22px] border border-accent-lime/40 p-4">
+        <section className="tanage-glass-card tanage-tint-amber rounded-[22px] p-4">
           <div className="flex items-start justify-between gap-2">
             <div>
               <p className="text-[14px] font-extrabold text-text-main">
@@ -331,7 +331,7 @@ export function RoutineView({
       )}
 
       {/* 1. Upcoming Today */}
-      <section className="tanage-glass-card rounded-[24px] p-4">
+      <section className="tanage-glass-card tanage-tint-teal rounded-[24px] p-4">
         <div className="mb-2.5 flex items-center justify-between gap-2">
           <h2 className="flex items-center gap-2 text-[14px] font-extrabold text-text-main">
             <CalendarClock className="h-4 w-4 text-primary dark:text-accent-lime" />
@@ -394,7 +394,7 @@ export function RoutineView({
         </div>
 
         {/* Hydration Card */}
-        <div className="space-y-2.5 rounded-2xl border border-border-glass bg-surface-subtle/50 p-3.5">
+        <div className="tanage-tint-sky space-y-2.5 rounded-2xl border p-3.5">
           <button
             type="button"
             onClick={() => {
@@ -484,7 +484,7 @@ export function RoutineView({
               haptics.tick();
               setSleepOpen(true);
             }}
-            className="tanage-chrome flex flex-col justify-between rounded-2xl border border-border-glass bg-surface-subtle/50 p-3.5 text-left active:scale-97"
+            className="tanage-chrome tanage-tint-indigo flex flex-col justify-between rounded-2xl border p-3.5 text-left active:scale-97"
           >
             <div className="flex items-center justify-between">
               <span className="flex items-center gap-1.5 text-[12.5px] font-bold text-text-main">
@@ -510,7 +510,7 @@ export function RoutineView({
               haptics.tick();
               setWorkoutOpen(true);
             }}
-            className="tanage-chrome flex flex-col justify-between rounded-2xl border border-border-glass bg-surface-subtle/50 p-3.5 text-left active:scale-97"
+            className="tanage-chrome tanage-tint-emerald flex flex-col justify-between rounded-2xl border p-3.5 text-left active:scale-97"
           >
             <div className="flex items-center justify-between">
               <span className="flex items-center gap-1.5 text-[12.5px] font-bold text-text-main">

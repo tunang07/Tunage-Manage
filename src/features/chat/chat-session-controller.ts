@@ -21,6 +21,9 @@ export interface ChatSessionMessage {
   readonly imagePreviewDataUrl?: string | null;
   readonly mood?: ChatMood;
   readonly drafts?: readonly ChatActionDraft[];
+  readonly autoExecutedUndoId?: string | null;
+  readonly autoExecutedUndone?: boolean;
+  readonly heldForLargeBatch?: boolean;
   readonly followUpChips?: readonly string[];
   readonly sourceTag?: string;
   readonly isError?: boolean;
@@ -215,15 +218,41 @@ export function markSelectedDraftsSavedInMessages(
   messages: readonly ChatSessionMessage[],
   messageId: string,
   savedDraftIds: ReadonlySet<string>,
+  options?: { readonly autoExecuted?: boolean; readonly undoId?: string | null },
 ): readonly ChatSessionMessage[] {
   return messages.map((msg) => {
     if (msg.id !== messageId || !msg.drafts) return msg;
     return {
       ...msg,
       mood: "happy",
+      ...(options?.autoExecuted && options.undoId !== undefined
+        ? {
+            autoExecutedUndoId: options.undoId,
+            autoExecutedUndone: false,
+          }
+        : {}),
       drafts: msg.drafts.map((d) =>
-        savedDraftIds.has(d.draftId) ? { ...d, saved: true } : d,
+        savedDraftIds.has(d.draftId)
+          ? {
+              ...d,
+              saved: true,
+              autoExecuted: options?.autoExecuted ?? d.autoExecuted,
+            }
+          : d,
       ),
+    };
+  });
+}
+
+export function markAutoExecutedUndoneInMessages(
+  messages: readonly ChatSessionMessage[],
+  messageId: string,
+): readonly ChatSessionMessage[] {
+  return messages.map((msg) => {
+    if (msg.id !== messageId) return msg;
+    return {
+      ...msg,
+      autoExecutedUndone: true,
     };
   });
 }

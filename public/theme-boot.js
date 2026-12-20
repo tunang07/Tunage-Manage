@@ -1,8 +1,8 @@
 /* Deterministic Zero-FOUC Theme Boot (same-origin static file for strict CSP `script-src 'self'`) */
 (function () {
   var STORAGE_KEY = "tanage:theme";
-  var DARK_COLOR = "#0A1310";
-  var LIGHT_COLOR = "#F3F8F5";
+  var DARK_COLOR = "#0F1C18";
+  var LIGHT_COLOR = "#EEF6F2";
   var pref = "dark";
 
   try {

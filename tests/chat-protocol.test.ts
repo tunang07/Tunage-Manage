@@ -340,4 +340,321 @@ describe("2. ChatProtocol: Anti-Injection Prompt, 3-Layer JSON Extraction, Dynam
       assert.equal(a3.feePerSession, 220000);
     }
   });
+
+  it("parses and strictly validates Full-CRUD & utility actions across all 4 pillars while rejecting hallucinated target IDs", () => {
+    const baseCtx = createSampleContext();
+    const richCtx: ChatSsotContext = {
+      ...baseCtx,
+      tutoringClassesAllowlist: [
+        {
+          ...baseCtx.tutoringClassesAllowlist[0]!,
+          recentLessonLogs: [
+            {
+              id: "log_real_01",
+              dateKey: "2026-12-18",
+              topic: "Nguyên hàm",
+              understanding: 4,
+            },
+          ],
+        },
+      ],
+      routine: {
+        ...baseCtx.routine,
+        timeBlocks7d: baseCtx.routine!.timeBlocks7d,
+        dailyVitals: {
+          waterMl: 1200,
+          caffeineMg: 95,
+          sleepHours: 7,
+          workoutDone: true,
+          focusMinutes: 50,
+          streakDays: 4,
+          recentDrinkLogs: [
+            {
+              id: "hyd_real_01",
+              timeHm: "08:30",
+              drinkType: "coffee",
+              volumeMl: 250,
+            },
+          ],
+          recentWorkoutLogs: [
+            {
+              id: "wk_real_01",
+              activityType: "run",
+              durationMin: 30,
+              intensity: "moderate",
+            },
+          ],
+        },
+      },
+      academics: {
+        absenceAlertCourseIds: ["crs_real_os_01"],
+        upcomingDeadlines: [
+          {
+            id: "dl_real_01",
+            courseId: "crs_real_os_01",
+            courseName: "Hệ điều hành",
+            kind: "assignment",
+            title: "Lab 3 Scheduler",
+            dueDateIso: "2026-12-22T23:59:00+07:00",
+            priority: "high",
+            status: "pending",
+            subtasksDone: 0,
+            subtasksTotal: 1,
+          },
+        ],
+        gradeSimPresets: [
+          {
+            id: "gpa_real_01",
+            courseId: "crs_real_os_01",
+            courseName: "Hệ điều hành",
+            credits: 3,
+            weightAttendance: 10,
+            weightMidterm: 30,
+            weightFinal: 60,
+            scoreAttendance: 9,
+            scoreMidterm: 8,
+            scoreFinalMock: 8.5,
+          },
+        ],
+      },
+    };
+
+    const prompt = buildGroundedSystemPrompt(richCtx);
+    assert.ok(prompt.includes("CÓ TOÀN QUYỀN thực thi **THÊM + SỬA + XÓA**"));
+    assert.ok(prompt.includes("dl_real_01"));
+    assert.ok(prompt.includes("gpa_real_01"));
+
+    const llmFullCrud = JSON.stringify({
+      reply: "Mình đã thực thi đủ các thao tác thêm, sửa, xóa và tiện ích!",
+      mood: "happy",
+      proposedActions: [
+        // 1. Valid update_time_block
+        {
+          type: "update_time_block",
+          blockId: "tb_real_01",
+          title: "Ôn OS chuyên sâu",
+          startTimeHm: "19h30",
+          completed: true,
+        },
+        // Fake update_time_block -> MUST drop
+        {
+          type: "update_time_block",
+          blockId: "tb_FAKE_999",
+          title: "Không được chạy",
+        },
+        // 2. Valid delete_time_block
+        {
+          type: "delete_time_block",
+          blockId: "tb_real_01",
+          title: "Ôn tập OS",
+          reason: "Đổi kế hoạch",
+        },
+        // 3. Valid record_course_attendance
+        {
+          type: "record_course_attendance",
+          courseId: "crs_real_os_01",
+          status: "attended",
+        },
+        // 4. Valid update_academic_deadline
+        {
+          type: "update_academic_deadline",
+          deadlineId: "dl_real_01",
+          status: "completed",
+          priority: "high",
+        },
+        // 5. Valid delete_academic_deadline
+        {
+          type: "delete_academic_deadline",
+          deadlineId: "dl_real_01",
+          title: "Lab 3 Scheduler",
+        },
+        // Fake delete_academic_deadline -> MUST drop
+        {
+          type: "delete_academic_deadline",
+          deadlineId: "dl_FAKE_999",
+          title: "Deadline bịa",
+        },
+        // 6. Valid upsert_grade_preset
+        {
+          type: "upsert_grade_preset",
+          presetId: "gpa_real_01",
+          courseId: "crs_real_os_01",
+          courseName: "Hệ điều hành",
+          scoreMidterm: 9.0,
+        },
+        // 7. Valid delete_grade_preset
+        {
+          type: "delete_grade_preset",
+          presetId: "gpa_real_01",
+          courseName: "Hệ điều hành",
+        },
+        // 8. Valid update_tutoring_class (Vietnamese money coercion "300k")
+        {
+          type: "update_tutoring_class",
+          classId: "cls_real_minh_01",
+          feePerSession: "300k",
+          nextHomework: "Làm đề 5",
+        },
+        // 9. Valid delete_tutoring_class
+        {
+          type: "delete_tutoring_class",
+          classId: "cls_real_minh_01",
+          studentName: "Minh Anh",
+        },
+        // 10. Valid update_tutoring_session
+        {
+          type: "update_tutoring_session",
+          sessionId: "ses_real_01",
+          mode: "Online",
+          topic: "Tích phân từng phần",
+        },
+        // 11. Valid complete_tutoring_session
+        {
+          type: "complete_tutoring_session",
+          sessionId: "ses_real_01",
+        },
+        // 12. Valid delete_tutoring_session
+        {
+          type: "delete_tutoring_session",
+          sessionId: "ses_real_01",
+          label: "Minh Anh 18:00",
+        },
+        // 13. Valid collect_tutoring_tuition
+        {
+          type: "collect_tutoring_tuition",
+          classId: "cls_real_minh_01",
+          amountPreview: "2tr",
+          note: "Chuyển khoản mẹ bé",
+        },
+        // 14. Valid save_tutoring_lesson_log
+        {
+          type: "save_tutoring_lesson_log",
+          classId: "cls_real_minh_01",
+          dateKey: "2026-12-19",
+          topic: "Tích phân",
+          understanding: 5,
+          homework: "5 bài trang 42",
+        },
+        // 15. Valid delete_tutoring_lesson_log
+        {
+          type: "delete_tutoring_lesson_log",
+          classId: "cls_real_minh_01",
+          logId: "log_real_01",
+        },
+        // Fake lesson log delete -> MUST drop
+        {
+          type: "delete_tutoring_lesson_log",
+          classId: "cls_real_minh_01",
+          logId: "log_FAKE_999",
+        },
+        // 16. Valid log_hydration
+        {
+          type: "log_hydration",
+          drinkType: "cà phê",
+          volumeMl: 250,
+        },
+        // 17. Valid log_sleep
+        {
+          type: "log_sleep",
+          sleepHours: 7.5,
+          bedtimeHm: "23:30",
+          wakeHm: "07:00",
+        },
+        // 18. Valid log_workout
+        {
+          type: "log_workout",
+          activityType: "chạy bộ",
+          durationMin: 40,
+          intensity: "intense",
+        },
+        // 19. Valid delete_health_log
+        {
+          type: "delete_health_log",
+          logKind: "hydration",
+          logId: "hyd_real_01",
+        },
+        // Fake health log delete -> MUST drop
+        {
+          type: "delete_health_log",
+          logKind: "workout",
+          logId: "wk_FAKE_999",
+        },
+        // 20. Valid control_pomodoro
+        {
+          type: "control_pomodoro",
+          command: "start",
+          durationMin: 45,
+          focusLabel: "Deep work Tanage",
+        },
+        // 21. Valid update_app_settings
+        {
+          type: "update_app_settings",
+          theme: "light",
+          waterGoalMl: 2800,
+          privacyMode: true,
+        },
+        // 22. Valid navigate_app
+        {
+          type: "navigate_app",
+          tab: "tutoring",
+          subTab: "classes",
+        },
+      ],
+    });
+
+    const parsed = parseAndValidateChatOutput(llmFullCrud, richCtx);
+    assert.equal(parsed.proposedActions.length, 22);
+
+    const byType = new Map(parsed.proposedActions.map((a) => [a.type, a]));
+    const updTb = byType.get("update_time_block");
+    assert.ok(updTb && updTb.type === "update_time_block");
+    assert.equal(updTb.startTimeHm, "19:30");
+    assert.equal(updTb.completed, true);
+
+    const updCls = byType.get("update_tutoring_class");
+    assert.ok(updCls && updCls.type === "update_tutoring_class");
+    assert.equal(updCls.feePerSession, 300_000);
+
+    const collect = byType.get("collect_tutoring_tuition");
+    assert.ok(collect && collect.type === "collect_tutoring_tuition");
+    assert.equal(collect.amountPreview, 2_000_000);
+
+    const hyd = byType.get("log_hydration");
+    assert.ok(hyd && hyd.type === "log_hydration");
+    assert.equal(hyd.drinkType, "coffee");
+
+    const wk = byType.get("log_workout");
+    assert.ok(wk && wk.type === "log_workout");
+    assert.equal(wk.activityType, "run");
+
+    const pomo = byType.get("control_pomodoro");
+    assert.ok(pomo && pomo.type === "control_pomodoro");
+    assert.equal(pomo.durationMin, 45);
+
+    const nav = byType.get("navigate_app");
+    assert.ok(nav && nav.type === "navigate_app");
+    assert.equal(nav.tab, "tutoring");
+  });
+
+  it("allows up to 50 proposed actions in a single bulk timetable/schedule batch", () => {
+    const ctx = createSampleContext();
+    const bulkActions = Array.from({ length: 55 }, (_, i) => ({
+      type: "create_time_block",
+      title: `Task ${i + 1}`,
+      dateKey: "2026-12-20",
+      startTimeHm: `${String(6 + (i % 16)).padStart(2, "0")}:00`,
+      durationMin: 30,
+      category: "study",
+    }));
+
+    const parsed = parseAndValidateChatOutput(
+      JSON.stringify({
+        reply: "Nhập lịch hàng loạt",
+        mood: "happy",
+        proposedActions: bulkActions,
+      }),
+      ctx,
+    );
+    assert.equal(parsed.proposedActions.length, 50);
+  });
 });

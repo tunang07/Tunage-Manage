@@ -3,26 +3,42 @@ import {
   AlertTriangle,
   ArrowRightLeft,
   BookOpen,
+  Calculator,
   CalendarClock,
   Check,
+  CheckCircle2,
   Code2,
+  Compass,
+  Droplets,
+  Dumbbell,
   GraduationCap,
+  Moon,
+  NotebookPen,
   Pencil,
   Plus,
+  ShieldAlert,
+  SlidersHorizontal,
+  Timer,
   Trash2,
+  Wallet,
   X,
+  Zap,
 } from "lucide-react";
 import {
   CHAT_MAX_DEADLINE_SUBTASKS,
   CHAT_SNIPPET_TECH_TAGS,
   CHAT_TIME_BLOCK_CATEGORIES,
+  isDestructiveDeleteAction,
 } from "../../../shared/contracts";
 import type {
   ChatProposedAction,
   ChatSsotContext,
   CodeTechTag,
   DayOfWeek,
+  HydrationDrinkType,
   TimeBlockCategory,
+  WorkoutActivityType,
+  WorkoutIntensity,
 } from "../../../shared/contracts";
 import { cn } from "@/lib/cn";
 import { formatDateKeyWithWeekdayVN, formatVnd } from "@/lib/date-vn";
@@ -31,11 +47,11 @@ import type { ChatActionDraft } from "./action-dedupe";
 import { maskSensitiveAmount, maskSensitiveChatText } from "./privacy-mask";
 
 /* ============================================================================
- * Tanage TA-Bot — Human-in-the-Loop Editable Action Preview Card
- * - Checkbox selection (suspected duplicates default to UNCHECKED)
- * - "Nghi trùng" warning badge + explanation when cross-check detects collision
- * - Direct inline editing of EVERY field across all 6 Tanage action types
- * - Remove unwanted proposal card cleanly
+ * Tanage TA-Bot — Full-CRUD Action Preview & Auto-Executed Receipt Card
+ * - Renders all 30 TA-Bot actions with semantic soft tints & clear badges
+ * - Auto-executed receipts (`autoExecuted: true`) vs Pending confirmation cards
+ * - Suspected duplicate warning banner (auto-unchecked)
+ * - Direct inline editing on pending cards
  * ========================================================================== */
 
 export interface ChatActionPreviewCardProps {
@@ -71,6 +87,37 @@ const DAY_OF_WEEK_LABELS: Readonly<Record<DayOfWeek, string>> = {
   7: "Chủ nhật",
 };
 
+const DRINK_LABELS: Readonly<Record<HydrationDrinkType, string>> = {
+  water: "Nước lọc",
+  electrolyte: "Điện giải",
+  milk: "Sữa",
+  tea: "Trà",
+  coffee: "Cà phê",
+};
+
+const WORKOUT_LABELS: Readonly<Record<WorkoutActivityType, string>> = {
+  gym: "Gym",
+  run: "Chạy bộ",
+  calisthenics: "Calisthenics",
+  football: "Bóng đá",
+  walk: "Đi bộ",
+  badminton: "Cầu lông",
+  other: "Vận động",
+};
+
+const INTENSITY_LABELS: Readonly<Record<WorkoutIntensity, string>> = {
+  light: "Nhẹ",
+  moderate: "Vừa",
+  intense: "Mạnh",
+};
+
+const TAB_LABELS: Readonly<Record<string, string>> = {
+  routine: "Nhịp sống",
+  schedule: "Lịch trình",
+  academics: "Học vụ",
+  tutoring: "Dạy thêm",
+};
+
 const DAY_OF_WEEK_OPTIONS: readonly DayOfWeek[] = [1, 2, 3, 4, 5, 6, 7];
 
 function getActionMeta(action: ChatProposedAction): {
@@ -79,12 +126,36 @@ function getActionMeta(action: ChatProposedAction): {
   readonly badgeClass: string;
 } {
   switch (action.type) {
-    case "upsert_academic_course":
+    case "create_time_block":
       return {
-        label: action.courseId ? "Cập nhật TKB" : "Môn học TKB",
-        Icon: BookOpen,
+        label: "Thêm lịch trình",
+        Icon: CalendarClock,
         badgeClass:
           "bg-primary/15 text-primary dark:bg-accent-lime/15 dark:text-accent-lime",
+      };
+    case "update_time_block":
+      return {
+        label: "Sửa lịch trình",
+        Icon: CalendarClock,
+        badgeClass: "bg-sky-500/15 text-sky-700 dark:text-sky-300",
+      };
+    case "delete_time_block":
+      return {
+        label: "Xóa lịch trình",
+        Icon: Trash2,
+        badgeClass: "bg-alert-coral/15 text-alert-coral",
+      };
+    case "reschedule_schedule_item":
+      return {
+        label: "Dời lịch",
+        Icon: ArrowRightLeft,
+        badgeClass: "bg-sky-500/15 text-sky-700 dark:text-sky-300",
+      };
+    case "upsert_academic_course":
+      return {
+        label: action.courseId ? "Cập nhật TKB" : "Thêm môn TKB",
+        Icon: BookOpen,
+        badgeClass: "bg-blue-500/15 text-blue-700 dark:text-blue-300",
       };
     case "delete_academic_course":
       return {
@@ -92,44 +163,178 @@ function getActionMeta(action: ChatProposedAction): {
         Icon: Trash2,
         badgeClass: "bg-alert-coral/15 text-alert-coral",
       };
+    case "record_course_attendance":
+      return {
+        label: action.status === "absent" ? "Ghi nhận nghỉ học" : "Điểm danh có mặt",
+        Icon: CheckCircle2,
+        badgeClass:
+          action.status === "absent"
+            ? "bg-alert-coral/15 text-alert-coral"
+            : "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
+      };
+    case "create_academic_deadline":
+      return {
+        label: action.kind === "exam" ? "Thêm lịch thi" : "Thêm deadline",
+        Icon: BookOpen,
+        badgeClass: "bg-alert-coral/15 text-alert-coral",
+      };
+    case "update_academic_deadline":
+      return {
+        label: "Sửa deadline",
+        Icon: BookOpen,
+        badgeClass: "bg-amber-500/15 text-amber-700 dark:text-amber-300",
+      };
+    case "delete_academic_deadline":
+      return {
+        label: "Xóa deadline",
+        Icon: Trash2,
+        badgeClass: "bg-alert-coral/15 text-alert-coral",
+      };
+    case "upsert_grade_preset":
+      return {
+        label: action.presetId ? "Cập nhật GPA" : "Thêm môn GPA",
+        Icon: Calculator,
+        badgeClass: "bg-highlight-gold/20 text-highlight-gold",
+      };
+    case "delete_grade_preset":
+      return {
+        label: "Xóa môn GPA",
+        Icon: Trash2,
+        badgeClass: "bg-alert-coral/15 text-alert-coral",
+      };
     case "create_tutoring_class":
       return {
-        label: "Lớp dạy thêm mới",
+        label: "Tạo lớp dạy thêm",
         Icon: GraduationCap,
-        badgeClass: "bg-emerald-500/15 text-emerald-600 dark:text-emerald-300",
+        badgeClass: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
       };
-    case "create_time_block":
+    case "update_tutoring_class":
       return {
-        label: "Khung giờ mới",
-        Icon: CalendarClock,
-        badgeClass:
-          "bg-primary/15 text-primary dark:bg-accent-lime/15 dark:text-accent-lime",
+        label: "Sửa lớp dạy thêm",
+        Icon: GraduationCap,
+        badgeClass: "bg-teal-500/15 text-teal-700 dark:text-teal-300",
+      };
+    case "delete_tutoring_class":
+      return {
+        label: "Xóa lớp dạy thêm",
+        Icon: Trash2,
+        badgeClass: "bg-alert-coral/15 text-alert-coral",
       };
     case "schedule_tutoring_session":
       return {
         label:
-          action.status === "makeup_pending" ? "Ca dạy bù" : "Ca dạy thêm",
+          action.status === "makeup_pending" ? "Thêm ca dạy bù" : "Thêm ca dạy",
         Icon: GraduationCap,
-        badgeClass: "bg-emerald-500/15 text-emerald-600 dark:text-emerald-300",
+        badgeClass: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
       };
-    case "reschedule_schedule_item":
+    case "update_tutoring_session":
       return {
-        label: "Dời lịch",
-        Icon: ArrowRightLeft,
-        badgeClass: "bg-sky-500/15 text-sky-600 dark:text-sky-300",
+        label: "Sửa ca dạy",
+        Icon: GraduationCap,
+        badgeClass: "bg-teal-500/15 text-teal-700 dark:text-teal-300",
       };
-    case "create_academic_deadline":
+    case "complete_tutoring_session":
       return {
-        label: action.kind === "exam" ? "Lịch thi" : "Deadline học vụ",
-        Icon: BookOpen,
+        label: "Chốt ca đã dạy",
+        Icon: CheckCircle2,
+        badgeClass: "bg-emerald-500/18 text-emerald-700 dark:text-emerald-300",
+      };
+    case "delete_tutoring_session":
+      return {
+        label: "Xóa ca dạy",
+        Icon: Trash2,
         badgeClass: "bg-alert-coral/15 text-alert-coral",
+      };
+    case "collect_tutoring_tuition":
+      return {
+        label: "Thu học phí / Gạch nợ",
+        Icon: Wallet,
+        badgeClass: "bg-highlight-gold/20 text-highlight-gold",
+      };
+    case "save_tutoring_lesson_log":
+      return {
+        label: "Ghi nhật ký giáo án",
+        Icon: NotebookPen,
+        badgeClass: "bg-indigo-500/15 text-indigo-700 dark:text-indigo-300",
+      };
+    case "delete_tutoring_lesson_log":
+      return {
+        label: "Xóa nhật ký giáo án",
+        Icon: Trash2,
+        badgeClass: "bg-alert-coral/15 text-alert-coral",
+      };
+    case "log_hydration":
+      return {
+        label: "Ghi đồ uống",
+        Icon: Droplets,
+        badgeClass: "bg-sky-500/15 text-sky-700 dark:text-sky-300",
+      };
+    case "log_sleep":
+      return {
+        label: "Ghi giấc ngủ",
+        Icon: Moon,
+        badgeClass: "bg-indigo-500/15 text-indigo-700 dark:text-indigo-300",
+      };
+    case "log_workout":
+      return {
+        label: "Ghi vận động",
+        Icon: Dumbbell,
+        badgeClass: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
+      };
+    case "delete_health_log":
+      return {
+        label: "Xóa nhật ký sức khỏe",
+        Icon: Trash2,
+        badgeClass: "bg-alert-coral/15 text-alert-coral",
+      };
+    case "control_pomodoro":
+      return {
+        label: "Pomodoro",
+        Icon: Timer,
+        badgeClass: "bg-amber-500/15 text-amber-700 dark:text-amber-300",
+      };
+    case "update_app_settings":
+      return {
+        label: "Cập nhật cài đặt",
+        Icon: SlidersHorizontal,
+        badgeClass: "bg-violet-500/15 text-violet-700 dark:text-violet-300",
+      };
+    case "navigate_app":
+      return {
+        label: "Điều hướng",
+        Icon: Compass,
+        badgeClass: "bg-cyan-500/15 text-cyan-700 dark:text-cyan-300",
       };
     case "save_codelab_snippet":
       return {
         label: "Snippet Code Lab",
         Icon: Code2,
-        badgeClass: "bg-violet-500/15 text-violet-600 dark:text-violet-300",
+        badgeClass: "bg-violet-500/15 text-violet-700 dark:text-violet-300",
       };
+  }
+}
+
+function isEditableAction(action: ChatProposedAction): boolean {
+  switch (action.type) {
+    case "create_time_block":
+    case "update_time_block":
+    case "reschedule_schedule_item":
+    case "upsert_academic_course":
+    case "create_academic_deadline":
+    case "update_academic_deadline":
+    case "upsert_grade_preset":
+    case "create_tutoring_class":
+    case "update_tutoring_class":
+    case "schedule_tutoring_session":
+    case "update_tutoring_session":
+    case "save_tutoring_lesson_log":
+    case "log_hydration":
+    case "log_sleep":
+    case "log_workout":
+    case "save_codelab_snippet":
+      return true;
+    default:
+      return false;
   }
 }
 
@@ -146,6 +351,8 @@ export function ChatActionPreviewCard({
   const { action } = draft;
   const meta = getActionMeta(action);
   const Icon = meta.Icon;
+  const isDestructive = isDestructiveDeleteAction(action);
+  const isTuitionCollect = action.type === "collect_tutoring_tuition";
 
   const classLabelById = new Map(
     context.tutoringClassesAllowlist.map((c) => [
@@ -170,23 +377,47 @@ export function ChatActionPreviewCard({
               {action.startTimeHm} ({action.durationMin}p) ·{" "}
               {TIME_BLOCK_CATEGORY_LABELS[action.category]}
             </p>
+            {action.recurrenceDays && action.recurrenceDays.length > 0 && (
+              <p className="text-[11px] text-text-muted">
+                Lặp: {action.recurrenceDays.map((d) => DAY_OF_WEEK_LABELS[d]).join(", ")}
+              </p>
+            )}
           </div>
         );
 
-      case "schedule_tutoring_session":
+      case "update_time_block": {
+        const changes: string[] = [];
+        if (action.title) changes.push(`Tên → ${action.title}`);
+        if (action.dateKey) changes.push(`Ngày → ${formatDateKeyWithWeekdayVN(action.dateKey)}`);
+        if (action.startTimeHm) changes.push(`Giờ → ${action.startTimeHm}`);
+        if (action.durationMin) changes.push(`${action.durationMin}p`);
+        if (action.category) changes.push(TIME_BLOCK_CATEGORY_LABELS[action.category]);
+        if (action.completed !== undefined) {
+          changes.push(action.completed ? "Đánh dấu hoàn thành" : "Mở lại chưa xong");
+        }
         return (
           <div className="space-y-1">
             <p className="text-[13px] font-bold text-text-main">
-              {classLabelById.get(action.classId) ?? action.classId}
+              {maskSensitiveChatText(
+                action.title ?? action.currentTitle ?? action.blockId,
+                privacyMode,
+              )}
             </p>
-            <p className="tanage-tabular text-[11.5px] text-text-muted">
-              {formatDateKeyWithWeekdayVN(action.dateKey)} ·{" "}
-              {action.startTimeHm} ({action.durationMin}p) · {action.mode}
+            <p className="text-[11.5px] text-text-muted">
+              {changes.join(" · ") || "Cập nhật thông tin khung giờ"}
             </p>
-            {action.topic && (
-              <p className="text-[11.5px] text-text-muted">
-                Chủ đề: {action.topic}
-              </p>
+          </div>
+        );
+      }
+
+      case "delete_time_block":
+        return (
+          <div className="space-y-1">
+            <p className="text-[13px] font-bold text-alert-coral">
+              Xóa khung giờ: {maskSensitiveChatText(action.title, privacyMode)}
+            </p>
+            {action.reason && (
+              <p className="text-[11.5px] text-text-muted">{action.reason}</p>
             )}
           </div>
         );
@@ -196,10 +427,10 @@ export function ChatActionPreviewCard({
           <div className="space-y-1">
             <p className="text-[13px] font-bold text-text-main">
               Dời{" "}
-              {action.itemKind === "tutoring_session"
-                ? "ca dạy thêm"
-                : "khung giờ"}{" "}
-              ({action.itemId})
+              {action.itemLabel ??
+                (action.itemKind === "tutoring_session"
+                  ? `ca dạy (${action.itemId})`
+                  : `khung giờ (${action.itemId})`)}
             </p>
             <p className="tanage-tabular text-[11.5px] text-text-muted">
               {formatDateKeyWithWeekdayVN(action.fromDateKey)}{" "}
@@ -209,50 +440,6 @@ export function ChatActionPreviewCard({
                 {action.toStartTimeHm}
               </strong>
             </p>
-          </div>
-        );
-
-      case "create_academic_deadline":
-        return (
-          <div className="space-y-1">
-            <p className="text-[13px] font-bold text-text-main">
-              {action.title}
-            </p>
-            <p className="tanage-tabular text-[11.5px] text-text-muted">
-              {courseLabelById.get(action.courseId) ?? action.courseId} · Hạn:{" "}
-              {action.dueDateIso.slice(0, 16).replace("T", " ")}
-            </p>
-            {action.subtasks.length > 0 && (
-              <ul className="mt-1 space-y-0.5 pl-3 text-[11px] text-text-muted list-disc">
-                {action.subtasks.map((st, idx) => (
-                  <li key={idx}>{st}</li>
-                ))}
-              </ul>
-            )}
-          </div>
-        );
-
-      case "save_codelab_snippet":
-        return (
-          <div className="space-y-1">
-            <div className="flex items-center gap-1.5">
-              <span className="rounded-md bg-surface-subtle px-1.5 py-0.5 font-mono text-[10px] font-bold text-primary dark:text-accent-lime">
-                {action.techTag}
-              </span>
-              <p className="truncate text-[13px] font-bold text-text-main">
-                {action.title}
-              </p>
-            </div>
-            {action.solution && (
-              <p className="line-clamp-2 text-[11.5px] text-text-muted">
-                {action.solution}
-              </p>
-            )}
-            {action.code.trim().length > 0 && (
-              <pre className="max-h-20 overflow-x-auto rounded-xl bg-canvas p-2 font-mono text-[10.5px] text-text-main">
-                {action.code}
-              </pre>
-            )}
           </div>
         );
 
@@ -299,6 +486,112 @@ export function ChatActionPreviewCard({
           </div>
         );
 
+      case "record_course_attendance":
+        return (
+          <div className="space-y-1">
+            <p className="text-[13px] font-bold text-text-main">
+              {action.courseName ??
+                courseLabelById.get(action.courseId) ??
+                action.courseId}
+            </p>
+            <p className="text-[11.5px] text-text-muted">
+              {action.status === "absent"
+                ? "Ghi nhận +1 buổi nghỉ"
+                : "Điểm danh có mặt (+1 buổi)"}
+              {action.dateKey ? ` · ${formatDateKeyWithWeekdayVN(action.dateKey)}` : ""}
+            </p>
+          </div>
+        );
+
+      case "create_academic_deadline":
+        return (
+          <div className="space-y-1">
+            <p className="text-[13px] font-bold text-text-main">
+              {action.title}
+            </p>
+            <p className="tanage-tabular text-[11.5px] text-text-muted">
+              {courseLabelById.get(action.courseId) ?? action.courseId} · Hạn:{" "}
+              {action.dueDateIso.slice(0, 16).replace("T", " ")}
+            </p>
+            {action.subtasks.length > 0 && (
+              <ul className="mt-1 list-disc space-y-0.5 pl-3 text-[11px] text-text-muted">
+                {action.subtasks.map((st, idx) => (
+                  <li key={idx}>{st}</li>
+                ))}
+              </ul>
+            )}
+          </div>
+        );
+
+      case "update_academic_deadline": {
+        const changes: string[] = [];
+        if (action.status === "completed") changes.push("Đánh dấu hoàn thành");
+        if (action.status === "pending") changes.push("Mở lại chưa xong");
+        if (action.dueDateIso) {
+          changes.push(`Hạn → ${action.dueDateIso.slice(0, 16).replace("T", " ")}`);
+        }
+        if (action.priority) changes.push(`Ưu tiên: ${action.priority}`);
+        if (action.subtasks) {
+          const doneCount = action.subtasks.filter((s) => s.done).length;
+          changes.push(`Subtasks ${doneCount}/${action.subtasks.length}`);
+        }
+        return (
+          <div className="space-y-1">
+            <p className="text-[13px] font-bold text-text-main">
+              {action.title ?? action.currentTitle ?? action.deadlineId}
+            </p>
+            <p className="text-[11.5px] text-text-muted">
+              {changes.join(" · ") || "Cập nhật thông tin deadline"}
+            </p>
+          </div>
+        );
+      }
+
+      case "delete_academic_deadline":
+        return (
+          <div className="space-y-1">
+            <p className="text-[13px] font-bold text-alert-coral">
+              Xóa deadline: {action.title}
+            </p>
+            {action.reason && (
+              <p className="text-[11.5px] text-text-muted">{action.reason}</p>
+            )}
+          </div>
+        );
+
+      case "upsert_grade_preset": {
+        const parts: string[] = [];
+        if (action.credits !== undefined) parts.push(`${action.credits} TC`);
+        if (action.scoreAttendance !== undefined)
+          parts.push(`CC: ${action.scoreAttendance}`);
+        if (action.scoreMidterm !== undefined)
+          parts.push(`GK: ${action.scoreMidterm}`);
+        if (action.scoreFinalMock !== undefined)
+          parts.push(`CK: ${action.scoreFinalMock}`);
+        return (
+          <div className="space-y-1">
+            <p className="text-[13px] font-bold text-text-main">
+              {action.courseName}
+            </p>
+            <p className="tanage-tabular text-[11.5px] text-text-muted">
+              {parts.join(" · ") || "Lưu cấu hình điểm Nhẩm GPA"}
+            </p>
+          </div>
+        );
+      }
+
+      case "delete_grade_preset":
+        return (
+          <div className="space-y-1">
+            <p className="text-[13px] font-bold text-alert-coral">
+              Xóa môn GPA: {action.courseName}
+            </p>
+            {action.reason && (
+              <p className="text-[11.5px] text-text-muted">{action.reason}</p>
+            )}
+          </div>
+        );
+
       case "create_tutoring_class":
         return (
           <div className="space-y-1">
@@ -316,10 +609,320 @@ export function ChatActionPreviewCard({
             </div>
             <p className="tanage-tabular text-[11.5px] text-text-muted">
               Chu kỳ {action.cycleLength} buổi · {action.mode}
-              {action.dayOfWeek && action.startTimeHm
-                ? ` · ${DAY_OF_WEEK_LABELS[action.dayOfWeek]} ${action.startTimeHm} (${action.durationMin}p)`
+              {action.recurringSlots && action.recurringSlots.length > 0
+                ? ` · ${action.recurringSlots
+                    .map((s) => `${DAY_OF_WEEK_LABELS[s.dayOfWeek]} ${s.startTimeHm}`)
+                    .join(", ")}`
+                : action.dayOfWeek && action.startTimeHm
+                  ? ` · ${DAY_OF_WEEK_LABELS[action.dayOfWeek]} ${action.startTimeHm} (${action.durationMin}p)`
+                  : ""}
+            </p>
+          </div>
+        );
+
+      case "update_tutoring_class": {
+        const changes: string[] = [];
+        if (action.studentName) changes.push(`HS → ${action.studentName}`);
+        if (action.subject) changes.push(`Môn → ${action.subject}`);
+        if (action.feePerSession !== undefined) {
+          changes.push(
+            `Học phí → ${maskSensitiveAmount(formatVnd(action.feePerSession), privacyMode)}/buổi`,
+          );
+        }
+        if (action.cycleLength !== undefined)
+          changes.push(`Chu kỳ → ${action.cycleLength} buổi`);
+        if (action.phone !== undefined) changes.push(`SĐT → ${action.phone || "(xóa)"}`);
+        if (action.nextHomework !== undefined)
+          changes.push(`BTVN → ${action.nextHomework.slice(0, 60)}`);
+        if (action.recurringSlots !== undefined) {
+          changes.push(
+            action.recurringSlots.length > 0
+              ? `Lịch tuần: ${action.recurringSlots
+                  .map((s) => `${DAY_OF_WEEK_LABELS[s.dayOfWeek]} ${s.startTimeHm}`)
+                  .join(", ")}`
+              : "Xóa lịch cố định tuần",
+          );
+        }
+        return (
+          <div className="space-y-1">
+            <p className="text-[13px] font-bold text-text-main">
+              {action.currentLabel ??
+                classLabelById.get(action.classId) ??
+                action.classId}
+            </p>
+            <p className="text-[11.5px] text-text-muted">
+              {changes.join(" · ") || "Cập nhật thông tin lớp dạy thêm"}
+            </p>
+          </div>
+        );
+      }
+
+      case "delete_tutoring_class":
+        return (
+          <div className="space-y-1">
+            <p className="text-[13px] font-bold text-alert-coral">
+              Xóa lớp: {action.studentName}
+              {action.subject ? ` · ${action.subject}` : ""}
+            </p>
+            <p className="text-[11.5px] text-text-muted">
+              {action.reason || "Sẽ xóa lớp và các ca dạy sắp tới chưa hoàn thành (có Hoàn tác)."}
+            </p>
+          </div>
+        );
+
+      case "schedule_tutoring_session":
+        return (
+          <div className="space-y-1">
+            <p className="text-[13px] font-bold text-text-main">
+              {classLabelById.get(action.classId) ?? action.classId}
+            </p>
+            <p className="tanage-tabular text-[11.5px] text-text-muted">
+              {formatDateKeyWithWeekdayVN(action.dateKey)} ·{" "}
+              {action.startTimeHm} ({action.durationMin}p) · {action.mode}
+            </p>
+            {action.topic && (
+              <p className="text-[11.5px] text-text-muted">
+                Chủ đề: {action.topic}
+              </p>
+            )}
+          </div>
+        );
+
+      case "update_tutoring_session": {
+        const changes: string[] = [];
+        if (action.dateKey) changes.push(formatDateKeyWithWeekdayVN(action.dateKey));
+        if (action.startTimeHm) changes.push(action.startTimeHm);
+        if (action.durationMin) changes.push(`${action.durationMin}p`);
+        if (action.mode) changes.push(action.mode);
+        if (action.topic) changes.push(`Chủ đề: ${action.topic}`);
+        if (action.status) changes.push(`Trạng thái: ${action.status}`);
+        return (
+          <div className="space-y-1">
+            <p className="text-[13px] font-bold text-text-main">
+              {action.currentLabel ?? action.sessionId}
+            </p>
+            <p className="tanage-tabular text-[11.5px] text-text-muted">
+              {changes.join(" · ") || "Cập nhật thông tin ca dạy"}
+            </p>
+          </div>
+        );
+      }
+
+      case "complete_tutoring_session":
+        return (
+          <div className="space-y-1">
+            <p className="text-[13px] font-bold text-text-main">
+              Chốt ca dạy:{" "}
+              {action.studentName ??
+                (action.classId ? classLabelById.get(action.classId) : null) ??
+                action.sessionId}
+            </p>
+            <p className="text-[11.5px] text-text-muted">
+              {action.topic
+                ? `${action.topic} · +1 buổi vào chu kỳ & cộng học phí chờ thu`
+                : "+1 buổi vào chu kỳ & cộng học phí chờ thu"}
+            </p>
+          </div>
+        );
+
+      case "delete_tutoring_session":
+        return (
+          <div className="space-y-1">
+            <p className="text-[13px] font-bold text-alert-coral">
+              Xóa ca dạy: {action.label}
+            </p>
+            {action.reason && (
+              <p className="text-[11.5px] text-text-muted">{action.reason}</p>
+            )}
+          </div>
+        );
+
+      case "collect_tutoring_tuition":
+        return (
+          <div className="space-y-1">
+            <div className="flex items-baseline justify-between gap-2">
+              <p className="text-[13px] font-bold text-text-main">
+                Gạch nợ học phí:{" "}
+                {action.studentName ??
+                  classLabelById.get(action.classId) ??
+                  action.classId}
+              </p>
+              {action.amountPreview !== undefined && action.amountPreview > 0 && (
+                <span className="tanage-tabular shrink-0 font-mono text-[12px] font-extrabold text-highlight-gold">
+                  {maskSensitiveAmount(
+                    formatVnd(action.amountPreview),
+                    privacyMode,
+                  )}
+                </span>
+              )}
+            </div>
+            <p className="text-[11.5px] text-text-muted">
+              {action.note || "Xác nhận đã thu đủ học phí chu kỳ và đặt lại công nợ về 0đ."}
+            </p>
+          </div>
+        );
+
+      case "save_tutoring_lesson_log":
+        return (
+          <div className="space-y-1">
+            <p className="text-[13px] font-bold text-text-main">
+              {action.studentName ??
+                classLabelById.get(action.classId) ??
+                action.classId}{" "}
+              · {action.topic}
+            </p>
+            <p className="text-[11.5px] text-text-muted">
+              {formatDateKeyWithWeekdayVN(action.dateKey)} · Hiểu bài{" "}
+              {action.understanding}/5
+              {action.homework ? ` · BTVN: ${action.homework}` : ""}
+            </p>
+          </div>
+        );
+
+      case "delete_tutoring_lesson_log":
+        return (
+          <div className="space-y-1">
+            <p className="text-[13px] font-bold text-alert-coral">
+              Xóa nhật ký giáo án: {action.topic ?? action.logId}
+            </p>
+          </div>
+        );
+
+      case "log_hydration":
+        return (
+          <div className="space-y-0.5">
+            <p className="tanage-tabular text-[13px] font-bold text-text-main">
+              +{action.volumeMl} ml {DRINK_LABELS[action.drinkType]}
+            </p>
+            {action.dateKey && (
+              <p className="text-[11.5px] text-text-muted">
+                {formatDateKeyWithWeekdayVN(action.dateKey)}
+              </p>
+            )}
+          </div>
+        );
+
+      case "log_sleep":
+        return (
+          <div className="space-y-0.5">
+            <p className="tanage-tabular text-[13px] font-bold text-text-main">
+              Ngủ {action.sleepHours.toFixed(1)} giờ
+              {action.bedtimeHm && action.wakeHm
+                ? ` (${action.bedtimeHm} – ${action.wakeHm})`
                 : ""}
             </p>
+            <p className="text-[11.5px] text-text-muted">
+              {[
+                action.quality ? `Chất lượng ${action.quality}/5` : "",
+                action.feeling ? `Cảm giác: ${action.feeling}` : "",
+                action.dateKey ? formatDateKeyWithWeekdayVN(action.dateKey) : "Hôm nay",
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            </p>
+          </div>
+        );
+
+      case "log_workout":
+        return (
+          <div className="space-y-0.5">
+            <p className="tanage-tabular text-[13px] font-bold text-text-main">
+              {WORKOUT_LABELS[action.activityType]} · {action.durationMin} phút (
+              {INTENSITY_LABELS[action.intensity]})
+            </p>
+            {action.note && (
+              <p className="text-[11.5px] text-text-muted">{action.note}</p>
+            )}
+          </div>
+        );
+
+      case "delete_health_log":
+        return (
+          <div className="space-y-0.5">
+            <p className="text-[13px] font-bold text-alert-coral">
+              Xóa log {action.logKind === "hydration" ? "đồ uống" : "vận động"}:{" "}
+              {action.label ?? action.logId}
+            </p>
+          </div>
+        );
+
+      case "control_pomodoro": {
+        const cmdLabels: Record<typeof action.command, string> = {
+          start: `Bắt đầu Pomodoro ${action.durationMin ?? 25} phút`,
+          pause: "Tạm dừng Pomodoro",
+          resume: "Tiếp tục Pomodoro",
+          reset: "Đặt lại bộ đếm Pomodoro",
+          complete_early: "Kết thúc sớm & cộng phút tập trung",
+          add_minutes: `Thêm +${action.durationMin ?? 5} phút Pomodoro`,
+        };
+        return (
+          <div className="space-y-0.5">
+            <p className="text-[13px] font-bold text-text-main">
+              {cmdLabels[action.command]}
+            </p>
+            {action.focusLabel && (
+              <p className="text-[11.5px] text-text-muted">
+                Nhãn: {action.focusLabel}
+              </p>
+            )}
+          </div>
+        );
+      }
+
+      case "update_app_settings": {
+        const parts: string[] = [];
+        if (action.theme) parts.push(`Giao diện: ${action.theme}`);
+        if (action.waterGoalMl) parts.push(`Mục tiêu nước: ${action.waterGoalMl}ml`);
+        if (action.sleepGoalHours)
+          parts.push(`Mục tiêu ngủ: ${action.sleepGoalHours}h`);
+        if (action.workoutGoalDays)
+          parts.push(`Tập: ${action.workoutGoalDays} buổi/tuần`);
+        if (action.weightKg) parts.push(`Cân nặng: ${action.weightKg}kg`);
+        if (action.privacyMode !== undefined) {
+          parts.push(action.privacyMode ? "Bật chế độ riêng tư" : "Tắt chế độ riêng tư");
+        }
+        if (action.displayName) parts.push(`Tên: ${action.displayName}`);
+        return (
+          <div className="space-y-0.5">
+            <p className="text-[13px] font-bold text-text-main">
+              Cập nhật thiết lập Tanage
+            </p>
+            <p className="text-[11.5px] text-text-muted">{parts.join(" · ")}</p>
+          </div>
+        );
+      }
+
+      case "navigate_app":
+        return (
+          <div className="space-y-0.5">
+            <p className="text-[13px] font-bold text-text-main">
+              Mở mục {TAB_LABELS[action.tab] ?? action.tab}
+              {action.dateKey ? ` · ${formatDateKeyWithWeekdayVN(action.dateKey)}` : ""}
+            </p>
+          </div>
+        );
+
+      case "save_codelab_snippet":
+        return (
+          <div className="space-y-1">
+            <div className="flex items-center gap-1.5">
+              <span className="rounded-md bg-surface-subtle px-1.5 py-0.5 font-mono text-[10px] font-bold text-primary dark:text-accent-lime">
+                {action.techTag}
+              </span>
+              <p className="truncate text-[13px] font-bold text-text-main">
+                {action.title}
+              </p>
+            </div>
+            {action.solution && (
+              <p className="line-clamp-2 text-[11.5px] text-text-muted">
+                {action.solution}
+              </p>
+            )}
+            {action.code.trim().length > 0 && (
+              <pre className="max-h-20 overflow-x-auto rounded-xl bg-canvas p-2 font-mono text-[10.5px] text-text-main">
+                {action.code}
+              </pre>
+            )}
           </div>
         );
     }
@@ -375,7 +978,7 @@ export function ChatActionPreviewCard({
               <input
                 type="number"
                 min={15}
-                max={360}
+                max={480}
                 step={15}
                 aria-label="Thời lượng (phút)"
                 value={action.durationMin}
@@ -384,7 +987,7 @@ export function ChatActionPreviewCard({
                   if (Number.isFinite(val)) {
                     onUpdateAction(draft.draftId, {
                       ...action,
-                      durationMin: Math.max(15, Math.min(360, val)),
+                      durationMin: Math.max(15, Math.min(480, val)),
                     });
                   }
                 }}
@@ -407,6 +1010,51 @@ export function ChatActionPreviewCard({
                   </option>
                 ))}
               </select>
+            </div>
+          </div>
+        );
+
+      case "update_time_block":
+        return (
+          <div className="mt-2 space-y-2 border-t border-border-glass/70 pt-2">
+            <input
+              type="text"
+              aria-label="Tiêu đề mới"
+              placeholder="Tiêu đề khung giờ..."
+              value={action.title ?? action.currentTitle ?? ""}
+              onChange={(e) =>
+                onUpdateAction(draft.draftId, {
+                  ...action,
+                  title: e.target.value,
+                })
+              }
+              className={inputCls}
+            />
+            <div className="grid grid-cols-2 gap-2">
+              <input
+                type="date"
+                aria-label="Ngày mới"
+                value={action.dateKey ?? ""}
+                onChange={(e) =>
+                  onUpdateAction(draft.draftId, {
+                    ...action,
+                    dateKey: e.target.value || undefined,
+                  })
+                }
+                className={inputCls}
+              />
+              <input
+                type="time"
+                aria-label="Giờ mới"
+                value={action.startTimeHm ?? ""}
+                onChange={(e) =>
+                  onUpdateAction(draft.draftId, {
+                    ...action,
+                    startTimeHm: e.target.value || undefined,
+                  })
+                }
+                className={inputCls}
+              />
             </div>
           </div>
         );
@@ -517,6 +1165,51 @@ export function ChatActionPreviewCard({
                 onUpdateAction(draft.draftId, {
                   ...action,
                   topic: e.target.value,
+                })
+              }
+              className={inputCls}
+            />
+          </div>
+        );
+
+      case "update_tutoring_session":
+        return (
+          <div className="mt-2 space-y-2 border-t border-border-glass/70 pt-2">
+            <div className="grid grid-cols-2 gap-2">
+              <input
+                type="date"
+                aria-label="Ngày dạy mới"
+                value={action.dateKey ?? ""}
+                onChange={(e) =>
+                  onUpdateAction(draft.draftId, {
+                    ...action,
+                    dateKey: e.target.value || undefined,
+                  })
+                }
+                className={inputCls}
+              />
+              <input
+                type="time"
+                aria-label="Giờ dạy mới"
+                value={action.startTimeHm ?? ""}
+                onChange={(e) =>
+                  onUpdateAction(draft.draftId, {
+                    ...action,
+                    startTimeHm: e.target.value || undefined,
+                  })
+                }
+                className={inputCls}
+              />
+            </div>
+            <input
+              type="text"
+              aria-label="Chủ đề"
+              placeholder="Chủ đề buổi học..."
+              value={action.topic ?? ""}
+              onChange={(e) =>
+                onUpdateAction(draft.draftId, {
+                  ...action,
+                  topic: e.target.value || undefined,
                 })
               }
               className={inputCls}
@@ -682,65 +1375,35 @@ export function ChatActionPreviewCard({
           </div>
         );
 
-      case "save_codelab_snippet":
+      case "update_academic_deadline":
         return (
           <div className="mt-2 space-y-2 border-t border-border-glass/70 pt-2">
-            <div className="grid grid-cols-2 gap-2">
-              <select
-                aria-label="Ngôn ngữ / Tech tag"
-                value={action.techTag}
-                onChange={(e) =>
-                  onUpdateAction(draft.draftId, {
-                    ...action,
-                    techTag: e.target.value as CodeTechTag,
-                  })
-                }
-                className={inputCls}
-              >
-                {CHAT_SNIPPET_TECH_TAGS.map((tag) => (
-                  <option key={tag} value={tag}>
-                    {tag}
-                  </option>
-                ))}
-              </select>
-              <input
-                type="text"
-                aria-label="Tiêu đề snippet"
-                value={action.title}
-                onChange={(e) =>
-                  onUpdateAction(draft.draftId, {
-                    ...action,
-                    title: e.target.value,
-                  })
-                }
-                className={inputCls}
-              />
-            </div>
             <input
               type="text"
-              aria-label="Cách xử lý / ghi chú"
-              placeholder="Cách xử lý..."
-              value={action.solution}
+              aria-label="Tiêu đề deadline"
+              value={action.title ?? action.currentTitle ?? ""}
               onChange={(e) =>
                 onUpdateAction(draft.draftId, {
                   ...action,
-                  solution: e.target.value,
+                  title: e.target.value,
                 })
               }
               className={inputCls}
             />
-            <textarea
-              rows={3}
-              aria-label="Đoạn mã"
-              value={action.code}
+            <select
+              aria-label="Trạng thái deadline"
+              value={action.status ?? "pending"}
               onChange={(e) =>
                 onUpdateAction(draft.draftId, {
                   ...action,
-                  code: e.target.value,
+                  status: e.target.value === "completed" ? "completed" : "pending",
                 })
               }
-              className={cn(inputCls, "font-mono text-[14px]")}
-            />
+              className={inputCls}
+            >
+              <option value="pending">Chưa hoàn thành</option>
+              <option value="completed">Đã hoàn thành</option>
+            </select>
           </div>
         );
 
@@ -846,59 +1509,83 @@ export function ChatActionPreviewCard({
                 className={inputCls}
               />
             </div>
+          </div>
+        );
+
+      case "upsert_grade_preset":
+        return (
+          <div className="mt-2 space-y-2 border-t border-border-glass/70 pt-2">
+            <input
+              type="text"
+              aria-label="Tên môn GPA"
+              value={action.courseName}
+              onChange={(e) =>
+                onUpdateAction(draft.draftId, {
+                  ...action,
+                  courseName: e.target.value,
+                })
+              }
+              className={inputCls}
+            />
             <div className="grid grid-cols-3 gap-2">
               <input
-                type="text"
-                aria-label="Tiết học"
-                placeholder="Tiết 1–3"
-                value={action.periodLabel}
-                onChange={(e) =>
+                type="number"
+                step={0.5}
+                min={0}
+                max={10}
+                aria-label="Điểm chuyên cần"
+                placeholder="CC"
+                value={action.scoreAttendance ?? ""}
+                onChange={(e) => {
+                  const val = Number.parseFloat(e.target.value);
                   onUpdateAction(draft.draftId, {
                     ...action,
-                    periodLabel: e.target.value,
-                  })
-                }
-                className={inputCls}
-              />
-              <input
-                type="text"
-                aria-label="Lớp / Ghi chú"
-                placeholder="Lớp / Nhóm"
-                value={action.bringNote}
-                onChange={(e) =>
-                  onUpdateAction(draft.draftId, {
-                    ...action,
-                    bringNote: e.target.value,
-                  })
-                }
+                    scoreAttendance: Number.isFinite(val)
+                      ? Math.max(0, Math.min(10, val))
+                      : undefined,
+                  });
+                }}
                 className={inputCls}
               />
               <input
                 type="number"
-                min={1}
-                max={20}
-                aria-label="Số tín chỉ"
-                value={action.credits}
+                step={0.5}
+                min={0}
+                max={10}
+                aria-label="Điểm giữa kỳ"
+                placeholder="GK"
+                value={action.scoreMidterm ?? ""}
                 onChange={(e) => {
-                  const val = Number.parseInt(e.target.value, 10);
-                  if (Number.isFinite(val)) {
-                    onUpdateAction(draft.draftId, {
-                      ...action,
-                      credits: Math.max(1, Math.min(20, val)),
-                    });
-                  }
+                  const val = Number.parseFloat(e.target.value);
+                  onUpdateAction(draft.draftId, {
+                    ...action,
+                    scoreMidterm: Number.isFinite(val)
+                      ? Math.max(0, Math.min(10, val))
+                      : undefined,
+                  });
+                }}
+                className={inputCls}
+              />
+              <input
+                type="number"
+                step={0.5}
+                min={0}
+                max={10}
+                aria-label="Điểm cuối kỳ"
+                placeholder="CK"
+                value={action.scoreFinalMock ?? ""}
+                onChange={(e) => {
+                  const val = Number.parseFloat(e.target.value);
+                  onUpdateAction(draft.draftId, {
+                    ...action,
+                    scoreFinalMock: Number.isFinite(val)
+                      ? Math.max(0, Math.min(10, val))
+                      : undefined,
+                  });
                 }}
                 className={inputCls}
               />
             </div>
-          </div>
-        );
-
-      case "delete_academic_course":
-        return (
-          <div className="mt-2 border-t border-border-glass/70 pt-2 text-[12px] text-text-muted">
-            Xác nhận xóa môn <strong>{action.courseName}</strong> khỏi thời khóa
-            biểu (có thể Hoàn tác sau khi lưu).
           </div>
         );
 
@@ -909,7 +1596,6 @@ export function ChatActionPreviewCard({
               <input
                 type="text"
                 aria-label="Tên học sinh"
-                placeholder="Tên học sinh"
                 value={action.studentName}
                 onChange={(e) =>
                   onUpdateAction(draft.draftId, {
@@ -922,7 +1608,6 @@ export function ChatActionPreviewCard({
               <input
                 type="text"
                 aria-label="Môn dạy"
-                placeholder="Môn dạy"
                 value={action.subject}
                 onChange={(e) =>
                   onUpdateAction(draft.draftId, {
@@ -985,6 +1670,272 @@ export function ChatActionPreviewCard({
             </div>
           </div>
         );
+
+      case "update_tutoring_class":
+        return (
+          <div className="mt-2 space-y-2 border-t border-border-glass/70 pt-2">
+            <div className="grid grid-cols-2 gap-2">
+              <input
+                type="number"
+                min={0}
+                step={10000}
+                aria-label="Học phí/buổi"
+                placeholder="Học phí mới (VNĐ)"
+                value={action.feePerSession ?? ""}
+                onChange={(e) => {
+                  const val = Number.parseInt(e.target.value, 10);
+                  onUpdateAction(draft.draftId, {
+                    ...action,
+                    feePerSession:
+                      Number.isFinite(val) && val >= 0 ? val : undefined,
+                  });
+                }}
+                className={inputCls}
+              />
+              <input
+                type="text"
+                aria-label="Số điện thoại"
+                placeholder="SĐT phụ huynh"
+                value={action.phone ?? ""}
+                onChange={(e) =>
+                  onUpdateAction(draft.draftId, {
+                    ...action,
+                    phone: e.target.value,
+                  })
+                }
+                className={inputCls}
+              />
+            </div>
+            <input
+              type="text"
+              aria-label="Bài tập về nhà"
+              placeholder="BTVN giao học viên..."
+              value={action.nextHomework ?? ""}
+              onChange={(e) =>
+                onUpdateAction(draft.draftId, {
+                  ...action,
+                  nextHomework: e.target.value,
+                })
+              }
+              className={inputCls}
+            />
+          </div>
+        );
+
+      case "save_tutoring_lesson_log":
+        return (
+          <div className="mt-2 space-y-2 border-t border-border-glass/70 pt-2">
+            <input
+              type="text"
+              aria-label="Chủ đề bài học"
+              value={action.topic}
+              onChange={(e) =>
+                onUpdateAction(draft.draftId, {
+                  ...action,
+                  topic: e.target.value,
+                })
+              }
+              className={inputCls}
+            />
+            <input
+              type="text"
+              aria-label="Bài tập về nhà"
+              placeholder="BTVN..."
+              value={action.homework}
+              onChange={(e) =>
+                onUpdateAction(draft.draftId, {
+                  ...action,
+                  homework: e.target.value,
+                })
+              }
+              className={inputCls}
+            />
+          </div>
+        );
+
+      case "log_hydration":
+        return (
+          <div className="mt-2 grid grid-cols-2 gap-2 border-t border-border-glass/70 pt-2">
+            <select
+              aria-label="Loại đồ uống"
+              value={action.drinkType}
+              onChange={(e) =>
+                onUpdateAction(draft.draftId, {
+                  ...action,
+                  drinkType: e.target.value as HydrationDrinkType,
+                })
+              }
+              className={inputCls}
+            >
+              {(Object.keys(DRINK_LABELS) as HydrationDrinkType[]).map((k) => (
+                <option key={k} value={k}>
+                  {DRINK_LABELS[k]}
+                </option>
+              ))}
+            </select>
+            <input
+              type="number"
+              min={30}
+              max={2000}
+              step={50}
+              aria-label="Dung tích ml"
+              value={action.volumeMl}
+              onChange={(e) => {
+                const val = Number.parseInt(e.target.value, 10);
+                if (Number.isFinite(val)) {
+                  onUpdateAction(draft.draftId, {
+                    ...action,
+                    volumeMl: Math.max(30, Math.min(2000, val)),
+                  });
+                }
+              }}
+              className={inputCls}
+            />
+          </div>
+        );
+
+      case "log_sleep":
+        return (
+          <div className="mt-2 grid grid-cols-3 gap-2 border-t border-border-glass/70 pt-2">
+            <input
+              type="number"
+              step={0.5}
+              min={0.5}
+              max={24}
+              aria-label="Số giờ ngủ"
+              value={action.sleepHours}
+              onChange={(e) => {
+                const val = Number.parseFloat(e.target.value);
+                if (Number.isFinite(val)) {
+                  onUpdateAction(draft.draftId, {
+                    ...action,
+                    sleepHours: Math.max(0.5, Math.min(24, val)),
+                  });
+                }
+              }}
+              className={inputCls}
+            />
+            <input
+              type="time"
+              aria-label="Giờ đi ngủ"
+              value={action.bedtimeHm ?? ""}
+              onChange={(e) =>
+                onUpdateAction(draft.draftId, {
+                  ...action,
+                  bedtimeHm: e.target.value || undefined,
+                })
+              }
+              className={inputCls}
+            />
+            <input
+              type="time"
+              aria-label="Giờ thức dậy"
+              value={action.wakeHm ?? ""}
+              onChange={(e) =>
+                onUpdateAction(draft.draftId, {
+                  ...action,
+                  wakeHm: e.target.value || undefined,
+                })
+              }
+              className={inputCls}
+            />
+          </div>
+        );
+
+      case "log_workout":
+        return (
+          <div className="mt-2 grid grid-cols-2 gap-2 border-t border-border-glass/70 pt-2">
+            <select
+              aria-label="Bộ môn"
+              value={action.activityType}
+              onChange={(e) =>
+                onUpdateAction(draft.draftId, {
+                  ...action,
+                  activityType: e.target.value as WorkoutActivityType,
+                })
+              }
+              className={inputCls}
+            >
+              {(Object.keys(WORKOUT_LABELS) as WorkoutActivityType[]).map(
+                (k) => (
+                  <option key={k} value={k}>
+                    {WORKOUT_LABELS[k]}
+                  </option>
+                ),
+              )}
+            </select>
+            <input
+              type="number"
+              min={5}
+              max={360}
+              step={5}
+              aria-label="Thời lượng phút"
+              value={action.durationMin}
+              onChange={(e) => {
+                const val = Number.parseInt(e.target.value, 10);
+                if (Number.isFinite(val)) {
+                  onUpdateAction(draft.draftId, {
+                    ...action,
+                    durationMin: Math.max(5, Math.min(360, val)),
+                  });
+                }
+              }}
+              className={inputCls}
+            />
+          </div>
+        );
+
+      case "save_codelab_snippet":
+        return (
+          <div className="mt-2 space-y-2 border-t border-border-glass/70 pt-2">
+            <div className="grid grid-cols-2 gap-2">
+              <select
+                aria-label="Ngôn ngữ / Tech tag"
+                value={action.techTag}
+                onChange={(e) =>
+                  onUpdateAction(draft.draftId, {
+                    ...action,
+                    techTag: e.target.value as CodeTechTag,
+                  })
+                }
+                className={inputCls}
+              >
+                {CHAT_SNIPPET_TECH_TAGS.map((tag) => (
+                  <option key={tag} value={tag}>
+                    {tag}
+                  </option>
+                ))}
+              </select>
+              <input
+                type="text"
+                aria-label="Tiêu đề snippet"
+                value={action.title}
+                onChange={(e) =>
+                  onUpdateAction(draft.draftId, {
+                    ...action,
+                    title: e.target.value,
+                  })
+                }
+                className={inputCls}
+              />
+            </div>
+            <textarea
+              rows={3}
+              aria-label="Đoạn mã"
+              value={action.code}
+              onChange={(e) =>
+                onUpdateAction(draft.draftId, {
+                  ...action,
+                  code: e.target.value,
+                })
+              }
+              className={cn(inputCls, "font-mono text-[14px]")}
+            />
+          </div>
+        );
+
+      default:
+        return null;
     }
   };
 
@@ -995,17 +1946,21 @@ export function ChatActionPreviewCard({
       className={cn(
         "rounded-2xl border p-3 transition-colors",
         draft.saved
-          ? "border-primary/40 bg-primary/8 dark:border-accent-lime/35 dark:bg-accent-lime/8"
-          : draft.suspectedDuplicate
-            ? "border-highlight-gold/55 bg-highlight-gold/10"
-            : draft.selected
-              ? "border-accent-lime/45 bg-surface-solid"
-              : "border-border-glass bg-surface-solid/65 opacity-75",
+          ? "border-emerald-500/35 bg-emerald-500/10 dark:border-accent-lime/35 dark:bg-accent-lime/8"
+          : isDestructive
+            ? "border-alert-coral/45 bg-alert-coral/8"
+            : isTuitionCollect
+              ? "border-highlight-gold/50 bg-highlight-gold/10"
+              : draft.suspectedDuplicate
+                ? "border-highlight-gold/55 bg-highlight-gold/10"
+                : draft.selected
+                  ? "border-accent-lime/45 bg-surface-solid"
+                  : "border-border-glass bg-surface-solid/65 opacity-75",
       )}
     >
-      {/* Top Bar: Checkbox + Type Badge + Duplicate Warning + Edit/Remove */}
+      {/* Top Bar: Checkbox + Type Badge + Status/Warning + Edit/Remove */}
       <div className="flex items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           <button
             type="button"
             role="checkbox"
@@ -1019,10 +1974,12 @@ export function ChatActionPreviewCard({
             className={cn(
               "tanage-chrome flex h-5 w-5 shrink-0 items-center justify-center rounded-md border transition-colors",
               draft.saved
-                ? "border-primary bg-primary text-primary-foreground dark:border-accent-lime dark:bg-accent-lime dark:text-accent-lime-foreground"
-                : draft.selected
-                  ? "border-accent-lime bg-accent-lime text-accent-lime-foreground"
-                  : "border-text-muted/45 bg-canvas",
+                ? "border-emerald-600 bg-emerald-600 text-white dark:border-accent-lime dark:bg-accent-lime dark:text-accent-lime-foreground"
+                : isDestructive && draft.selected
+                  ? "border-alert-coral bg-alert-coral text-white"
+                  : draft.selected
+                    ? "border-accent-lime bg-accent-lime text-accent-lime-foreground"
+                    : "border-text-muted/45 bg-canvas",
             )}
           >
             {(draft.selected || draft.saved) && (
@@ -1040,6 +1997,20 @@ export function ChatActionPreviewCard({
             <span>{meta.label}</span>
           </span>
 
+          {!draft.saved && (isDestructive || isTuitionCollect) && (
+            <span
+              className={cn(
+                "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-extrabold",
+                isDestructive
+                  ? "bg-alert-coral/18 text-alert-coral"
+                  : "bg-highlight-gold/22 text-highlight-gold",
+              )}
+            >
+              <ShieldAlert className="h-3 w-3" aria-hidden="true" />
+              <span>Cần duyệt</span>
+            </span>
+          )}
+
           {draft.suspectedDuplicate && !draft.saved && (
             <span className="inline-flex items-center gap-1 rounded-full bg-alert-coral/15 px-2 py-0.5 text-[10px] font-extrabold text-alert-coral">
               <AlertTriangle className="h-3 w-3" aria-hidden="true" />
@@ -1048,30 +2019,41 @@ export function ChatActionPreviewCard({
           )}
 
           {draft.saved && (
-            <span className="inline-flex items-center gap-1 rounded-full bg-accent-lime/20 px-2 py-0.5 text-[10px] font-extrabold text-primary dark:text-accent-lime">
-              <Check className="h-3 w-3" aria-hidden="true" />
-              <span>Đã lưu</span>
+            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/18 px-2 py-0.5 text-[10px] font-extrabold text-emerald-700 dark:bg-accent-lime/20 dark:text-accent-lime">
+              {draft.autoExecuted ? (
+                <>
+                  <Zap className="h-3 w-3" aria-hidden="true" />
+                  <span>Đã tự chạy</span>
+                </>
+              ) : (
+                <>
+                  <Check className="h-3 w-3" aria-hidden="true" />
+                  <span>Đã lưu</span>
+                </>
+              )}
             </span>
           )}
         </div>
 
         {!draft.saved && (
           <div className="flex shrink-0 items-center gap-1">
-            <button
-              type="button"
-              onClick={() => {
-                haptics.tick();
-                setEditing((v) => !v);
-              }}
-              aria-label={editing ? "Xong chỉnh sửa" : "Chỉnh sửa thẻ nháp"}
-              className="tanage-chrome flex h-7 w-7 items-center justify-center rounded-lg text-text-muted hover:bg-surface-subtle hover:text-text-main"
-            >
-              {editing ? (
-                <Check className="h-3.5 w-3.5 text-primary dark:text-accent-lime" />
-              ) : (
-                <Pencil className="h-3.5 w-3.5" />
-              )}
-            </button>
+            {isEditableAction(action) && (
+              <button
+                type="button"
+                onClick={() => {
+                  haptics.tick();
+                  setEditing((v) => !v);
+                }}
+                aria-label={editing ? "Xong chỉnh sửa" : "Chỉnh sửa thẻ nháp"}
+                className="tanage-chrome flex h-7 w-7 items-center justify-center rounded-lg text-text-muted hover:bg-surface-subtle hover:text-text-main"
+              >
+                {editing ? (
+                  <Check className="h-3.5 w-3.5 text-primary dark:text-accent-lime" />
+                ) : (
+                  <Pencil className="h-3.5 w-3.5" />
+                )}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {

@@ -12,8 +12,8 @@ export type ThemePreference = "dark" | "light" | "system";
 export type ResolvedTheme = "dark" | "light";
 
 export const THEME_STORAGE_KEY = "tanage:theme";
-export const DARK_THEME_COLOR = "#0A1310";
-export const LIGHT_THEME_COLOR = "#F3F8F5";
+export const DARK_THEME_COLOR = "#0F1C18";
+export const LIGHT_THEME_COLOR = "#EEF6F2";
 
 function readStoredThemePreference(): ThemePreference {
   if (typeof window === "undefined") {

@@ -684,7 +684,7 @@ export function TutoringView({ openCreateClassSignal = 0 }: TutoringViewProps) {
             haptics.tick();
             openEditSessionForm(ses);
           }}
-          className="tanage-glass-card flex w-full items-center gap-3 rounded-2xl p-3.5 text-left opacity-80 transition-transform active:scale-[0.99]"
+          className="tanage-glass-card tanage-tint-teal flex w-full items-center gap-3 rounded-2xl p-3.5 text-left opacity-85 transition-transform active:scale-[0.99]"
         >
           <CheckCircle2 className="h-4 w-4 shrink-0 text-primary dark:text-accent-lime" />
           <div className="min-w-0 flex-1">
@@ -728,7 +728,16 @@ export function TutoringView({ openCreateClassSignal = 0 }: TutoringViewProps) {
           },
         }}
       >
-        <article className="tanage-glass-card space-y-3 rounded-3xl p-4">
+        <article
+          className={cn(
+            "tanage-glass-card space-y-3 rounded-3xl p-4",
+            ses.status === "makeup_pending"
+              ? "tanage-tint-coral"
+              : ses.dateKey < today
+                ? "tanage-tint-amber"
+                : "tanage-tint-emerald",
+          )}
+        >
           <button
             type="button"
             onClick={() => {
@@ -811,7 +820,7 @@ export function TutoringView({ openCreateClassSignal = 0 }: TutoringViewProps) {
     return (
       <article
         key={proj.id}
-        className="rounded-3xl border border-dashed border-border-glass bg-surface-subtle/35 p-3.5"
+        className="rounded-3xl border border-dashed border-emerald-400/35 bg-emerald-500/8 p-3.5"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="tanage-tabular inline-flex items-center gap-1 font-mono text-[13px] font-bold text-text-muted">
@@ -836,7 +845,7 @@ export function TutoringView({ openCreateClassSignal = 0 }: TutoringViewProps) {
   return (
     <div className="space-y-3.5 pb-6">
       {/* Compact 3-Metric Financial Strip */}
-      <div className="tanage-glass-card grid grid-cols-3 divide-x divide-border-glass rounded-3xl py-3 text-center">
+      <div className="tanage-glass-card tanage-tint-gold grid grid-cols-3 divide-x divide-border-glass rounded-3xl py-3 text-center">
         <div className="px-2">
           <p className="text-[11px] font-semibold text-text-muted">Chờ thu</p>
           <p className="tanage-tabular mt-0.5 font-mono text-[15px] font-extrabold text-highlight-gold">
@@ -1229,9 +1238,9 @@ export function TutoringView({ openCreateClassSignal = 0 }: TutoringViewProps) {
                   key={cls.id}
                   className={cn(
                     "tanage-glass-card space-y-3 rounded-3xl p-4",
-                    isCycleDue &&
-                      cls.unpaidAmount > 0 &&
-                      "border-highlight-gold/60",
+                    isCycleDue && cls.unpaidAmount > 0
+                      ? "tanage-tint-gold"
+                      : "tanage-tint-emerald",
                   )}
                 >
                   <button

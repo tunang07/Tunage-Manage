@@ -115,11 +115,11 @@ export const RoutinePomodoroCard = memo(function RoutinePomodoroCard({
 
   return (
     <>
-      <div className="space-y-3 rounded-2xl border border-border-glass bg-surface-subtle/50 p-3.5">
+      <div className="tanage-tint-amber space-y-3 rounded-2xl border p-3.5">
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0 flex-1">
             <p className="flex items-center gap-1.5 text-[13px] font-bold text-text-main">
-              <Timer className="h-4 w-4 shrink-0 text-primary dark:text-accent-lime" />
+              <Timer className="h-4 w-4 shrink-0 text-amber-500 dark:text-amber-300" />
               <span>Tập trung</span>
             </p>
             <p className="tanage-tabular mt-0.5 text-[12px] text-text-muted">
@@ -128,7 +128,7 @@ export const RoutinePomodoroCard = memo(function RoutinePomodoroCard({
               {focusSessions.length > 0 ? ` · ${focusSessions.length} phiên` : ""}
             </p>
           </div>
-          <span className="tanage-tabular rounded-xl bg-surface-solid px-3 py-1 font-mono text-[20px] font-extrabold text-primary dark:text-accent-lime">
+          <span className="tanage-tabular rounded-xl border border-amber-400/25 bg-amber-500/12 px-3 py-1 font-mono text-[20px] font-extrabold text-amber-700 dark:text-amber-300">
             {String(pomoMin).padStart(2, "0")}:
             {String(pomoSec).padStart(2, "0")}
           </span>

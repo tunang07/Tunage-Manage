@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { ChatProposedAction, ChatSsotContext } from "../shared/contracts";
-import { buildProposalDraftsWithDedupe } from "../src/features/chat/action-dedupe";
+import {
+  buildProposalDraftsWithDedupe,
+  classifyHybridExecutionBatch,
+} from "../src/features/chat/action-dedupe";
 import type { DedupeReferenceData } from "../src/features/chat/action-dedupe";
 import {
   applyOfflineFastPathTurn,
@@ -9,6 +12,7 @@ import {
   confirmPendingExitOrReset,
   createInitialChatSessionState,
   hasUnsavedProposals,
+  markAutoExecutedUndoneInMessages,
   markSelectedDraftsSavedInMessages,
   requestSessionExitOrReset,
   runOneTapBatchSaveWithUndo,
@@ -412,5 +416,109 @@ describe("4. Frontend TA-Bot: Unsaved Close Guard, Auto-Uncheck Duplicate Cards,
       delayElapsed >= VAUL_SHEET_HANDOFF_DELAY_MS - 20,
       `Expected >= ~${VAUL_SHEET_HANDOFF_DELAY_MS}ms delay, got ${delayElapsed}ms`,
     );
+  });
+
+  it("enforces Hybrid Auto-Execution policy: auto-runs safe <=5 adds/edits/utilities, holds deletes/tuition/duplicates, and holds >5 bulk batches for 1-tap review", () => {
+    // Case 1: Safe small batch (<= 5) -> all auto-execute
+    const safeDrafts = buildProposalDraftsWithDedupe(
+      [
+        {
+          type: "log_hydration",
+          drinkType: "water",
+          volumeMl: 300,
+        },
+        {
+          type: "update_time_block",
+          blockId: "tb_1",
+          completed: true,
+        },
+        {
+          type: "control_pomodoro",
+          command: "start",
+          durationMin: 25,
+        },
+      ],
+      SAMPLE_DEDUPE_REF,
+    );
+    const safeSplit = classifyHybridExecutionBatch(safeDrafts);
+    assert.equal(safeSplit.heldForLargeBatch, false);
+    assert.equal(safeSplit.autoExecuteDrafts.length, 3);
+    assert.equal(safeSplit.confirmDrafts.length, 0);
+
+    // Case 2: Mixed small batch (<= 5) -> safe actions auto-run, delete + tuition + duplicate stay pending
+    const mixedDrafts = buildProposalDraftsWithDedupe(
+      [
+        {
+          type: "log_workout",
+          activityType: "run",
+          durationMin: 30,
+          intensity: "moderate",
+        },
+        {
+          type: "delete_time_block",
+          blockId: "tb_1",
+          title: "Ôn giải tích",
+        },
+        {
+          type: "collect_tutoring_tuition",
+          classId: "cls_minh",
+          studentName: "Minh Anh",
+          amountPreview: 2_000_000,
+        },
+        // Suspected duplicate of tb_1 (Ôn giải tích 20:00 2026-12-19)
+        {
+          type: "create_time_block",
+          title: "Ôn giải tích",
+          dateKey: "2026-12-19",
+          startTimeHm: "20:00",
+          durationMin: 90,
+          category: "study",
+        },
+      ],
+      SAMPLE_DEDUPE_REF,
+    );
+    const mixedSplit = classifyHybridExecutionBatch(mixedDrafts);
+    assert.equal(mixedSplit.heldForLargeBatch, false);
+    assert.equal(mixedSplit.autoExecuteDrafts.length, 1);
+    assert.equal(mixedSplit.autoExecuteDrafts[0]?.action.type, "log_workout");
+    assert.equal(mixedSplit.confirmDrafts.length, 3);
+    assert.deepEqual(
+      mixedSplit.confirmDrafts.map((d) => d.action.type),
+      ["delete_time_block", "collect_tutoring_tuition", "create_time_block"],
+    );
+
+    // Case 3: Large batch (> 5 actions) -> ALL held for 1-tap review (`heldForLargeBatch: true`)
+    const largeDrafts = buildProposalDraftsWithDedupe(
+      Array.from({ length: 6 }, (_, i) => ({
+        type: "create_time_block" as const,
+        title: `Ôn tập chương ${i + 1}`,
+        dateKey: "2026-12-21",
+        startTimeHm: `${String(8 + i).padStart(2, "0")}:00`,
+        durationMin: 45,
+        category: "study" as const,
+      })),
+      SAMPLE_DEDUPE_REF,
+    );
+    const largeSplit = classifyHybridExecutionBatch(largeDrafts);
+    assert.equal(largeSplit.heldForLargeBatch, true);
+    assert.equal(largeSplit.autoExecuteDrafts.length, 0);
+    assert.equal(largeSplit.confirmDrafts.length, 6);
+
+    // Case 4: markAutoExecutedUndoneInMessages updates only the targeted message
+    const msgs = markAutoExecutedUndoneInMessages(
+      [
+        {
+          id: "msg_bot_1",
+          role: "assistant",
+          content: "Đã ghi nhận 300ml nước.",
+          createdAt: Date.now(),
+          autoExecutedUndoId: "undo_auto_1",
+          autoExecutedUndone: false,
+          drafts: safeDrafts.map((d) => ({ ...d, saved: true, autoExecuted: true })),
+        },
+      ],
+      "msg_bot_1",
+    );
+    assert.equal(msgs[0]?.autoExecutedUndone, true);
   });
 });

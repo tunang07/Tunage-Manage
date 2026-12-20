@@ -5,26 +5,38 @@ import {
   DateKeySchema,
   DayOfWeekSchema,
   DeadlineKindSchema,
+  DeadlinePrioritySchema,
+  DeadlineStatusSchema,
   EntityIdSchema,
+  HydrationDrinkTypeSchema,
   IsoDateTimeStringSchema,
   MonthKeySchema,
   NonNegativeIntSchema,
   NonNegativeMoneySchema,
   PillarTabIdSchema,
   PomodoroStatusSchema,
+  ScoreTenSchema,
+  SleepFeelingSchema,
+  SleepLateReasonSchema,
   TimeBlockCategorySchema,
   TimeHmSchema,
   TutoringSessionModeSchema,
+  TutoringSessionStatusSchema,
+  UnderstandingLevelSchema,
+  WorkoutActivityTypeSchema,
+  WorkoutIntensitySchema,
 } from "./primitives.schema";
 
 /* ============================================================================
  * Tanage TA-Bot — Multimodal AI Chat Shared Contracts (Pure TS + Zod)
+ * Full CRUD coverage across all 4 Tanage pillars + App Utilities + Hybrid Safety
  * ========================================================================== */
 
-export const CHAT_HISTORY_MAX_MESSAGES = 12 as const;
+export const CHAT_HISTORY_MAX_MESSAGES = 14 as const;
 export const CHAT_MESSAGE_MAX_CHARS = 8_000 as const;
 export const CHAT_IMAGE_MAX_BASE64_CHARS = 1_500_000 as const;
-export const CHAT_MAX_PROPOSED_ACTIONS = 25 as const;
+export const CHAT_MAX_PROPOSED_ACTIONS = 50 as const;
+export const CHAT_HYBRID_AUTO_MAX_ACTIONS = 5 as const;
 export const CHAT_MAX_DEADLINE_SUBTASKS = 6 as const;
 export const CHAT_MAX_FOLLOWUP_CHIPS = 4 as const;
 
@@ -57,6 +69,16 @@ export const CHAT_TIME_BLOCK_CATEGORIES = [
 
 export const CHAT_SNIPPET_TECH_TAGS = CODE_TECH_TAGS;
 
+export const ChatTutoringRecurringSlotSchema = z.object({
+  dayOfWeek: DayOfWeekSchema,
+  startTimeHm: TimeHmSchema,
+  durationMin: z.number().int().min(30).max(240).default(90),
+  mode: TutoringSessionModeSchema.default("Offline"),
+});
+export type ChatTutoringRecurringSlot = z.infer<
+  typeof ChatTutoringRecurringSlotSchema
+>;
+
 /* ============================================================================
  * SSOT Context Payload Sent from Client to /api/chat
  * ========================================================================== */
@@ -83,15 +105,28 @@ export const ChatScheduleConflictSchema = z.object({
   overlapMin: z.number().int().min(1).max(1440),
 });
 
+export const ChatLessonLogSummarySchema = z.object({
+  id: EntityIdSchema,
+  dateKey: DateKeySchema,
+  topic: z.string().trim().min(1).max(240),
+  understanding: UnderstandingLevelSchema,
+  homework: z.string().max(400).optional(),
+});
+
 export const ChatTutoringClassAllowlistItemSchema = z.object({
   id: EntityIdSchema,
   studentName: z.string().trim().min(1).max(120),
   subject: z.string().trim().min(1).max(160),
+  phone: z.string().max(40).optional(),
   feePerSession: NonNegativeMoneySchema,
   cycleLength: z.number().int().min(1).max(60),
   taughtInCycle: NonNegativeIntSchema,
   unpaidAmount: NonNegativeMoneySchema,
   mode: TutoringSessionModeSchema,
+  understanding: UnderstandingLevelSchema.optional(),
+  nextHomework: z.string().max(500).optional(),
+  recurringSlots: z.array(ChatTutoringRecurringSlotSchema).max(14).optional(),
+  recentLessonLogs: z.array(ChatLessonLogSummarySchema).max(8).optional(),
 });
 
 export const ChatCourseAllowlistItemSchema = z.object({
@@ -104,7 +139,9 @@ export const ChatCourseAllowlistItemSchema = z.object({
   periodLabel: z.string().max(60).optional(),
   room: z.string().max(80),
   lecturer: z.string().max(120),
+  bringNote: z.string().max(500).optional(),
   credits: z.number().int().min(1).max(20).optional(),
+  attendedCount: NonNegativeIntSchema.optional(),
   absentCount: NonNegativeIntSchema,
   maxAllowedAbsences: z.number().int().min(1).max(50),
 });
@@ -117,6 +154,23 @@ export const ChatTimeBlockSummarySchema = z.object({
   title: z.string().trim().min(1).max(240),
   category: TimeBlockCategorySchema,
   completed: z.boolean(),
+  note: z.string().max(400).optional(),
+  recurrenceDays: z.array(DayOfWeekSchema).max(7).optional(),
+});
+
+export const ChatHydrationLogSummarySchema = z.object({
+  id: EntityIdSchema,
+  timeHm: TimeHmSchema,
+  drinkType: HydrationDrinkTypeSchema,
+  volumeMl: z.number().int().min(30).max(2000),
+});
+
+export const ChatWorkoutLogSummarySchema = z.object({
+  id: EntityIdSchema,
+  activityType: WorkoutActivityTypeSchema,
+  durationMin: z.number().int().min(5).max(360),
+  intensity: WorkoutIntensitySchema,
+  note: z.string().max(200).optional(),
 });
 
 export const ChatDailyVitalsSummarySchema = z.object({
@@ -126,6 +180,8 @@ export const ChatDailyVitalsSummarySchema = z.object({
   workoutDone: z.boolean(),
   focusMinutes: z.number().int().min(0).max(10_000),
   streakDays: z.number().int().min(0).max(36_500),
+  recentDrinkLogs: z.array(ChatHydrationLogSummarySchema).max(20).optional(),
+  recentWorkoutLogs: z.array(ChatWorkoutLogSummarySchema).max(10).optional(),
 });
 
 export const ChatPomodoroSummarySchema = z.object({
@@ -141,12 +197,23 @@ export const ChatDeadlineSummarySchema = z.object({
   kind: DeadlineKindSchema,
   title: z.string().trim().min(1).max(240),
   dueDateIso: IsoDateTimeStringSchema,
+  priority: DeadlinePrioritySchema.optional(),
   status: z.enum(["pending", "completed"]),
   subtasksDone: NonNegativeIntSchema,
   subtasksTotal: NonNegativeIntSchema,
+  subtasks: z
+    .array(
+      z.object({
+        title: z.string().trim().min(1).max(240),
+        done: z.boolean(),
+      }),
+    )
+    .max(20)
+    .optional(),
 });
 
 export const ChatGradePresetSummarySchema = z.object({
+  id: EntityIdSchema.optional(),
   courseId: EntityIdSchema,
   courseName: z.string().trim().min(1).max(200),
   credits: z.number().int().min(1).max(20),
@@ -166,8 +233,9 @@ export const ChatTutoringSessionSummarySchema = z.object({
   startTimeHm: TimeHmSchema,
   durationMin: z.number().int().min(15).max(480),
   mode: TutoringSessionModeSchema,
-  status: z.enum(["scheduled", "makeup_pending", "completed"]),
+  status: TutoringSessionStatusSchema,
   topic: z.string().max(240),
+  sessionNote: z.string().max(400).optional(),
 });
 
 export const ChatFlashcardDueBucketSchema = z.object({
@@ -196,6 +264,16 @@ export const ChatReadingLinkSummarySchema = z.object({
   read: z.boolean(),
 });
 
+export const ChatAppSettingsSummarySchema = z.object({
+  theme: z.enum(["dark", "light", "system"]).optional(),
+  waterGoalMl: z.number().int().min(500).max(6000).optional(),
+  sleepGoalHours: z.number().min(4).max(12).optional(),
+  workoutGoalDays: z.number().int().min(1).max(7).optional(),
+  weightKg: z.number().min(30).max(180).optional(),
+  privacyMode: z.boolean().optional(),
+  displayName: z.string().max(60).optional(),
+});
+
 export const ChatSsotContextSchema = z.object({
   nowIso: IsoDateTimeStringSchema,
   timezone: z.string().trim().min(1).max(64).default("Asia/Ho_Chi_Minh"),
@@ -207,9 +285,9 @@ export const ChatSsotContextSchema = z.object({
   // Allowlists (real DB IDs — zero hallucination)
   tutoringClassesAllowlist: z
     .array(ChatTutoringClassAllowlistItemSchema)
-    .max(60)
+    .max(80)
     .default([]),
-  coursesAllowlist: z.array(ChatCourseAllowlistItemSchema).max(60).default([]),
+  coursesAllowlist: z.array(ChatCourseAllowlistItemSchema).max(80).default([]),
   timeBlockCategoriesAllowlist: z
     .array(TimeBlockCategorySchema)
     .max(8)
@@ -223,10 +301,13 @@ export const ChatSsotContextSchema = z.object({
   freeSlots14d: z.array(ChatFreeSlotSchema).max(80).default([]),
   scheduleConflicts: z.array(ChatScheduleConflictSchema).max(40).default([]),
 
-  // Pillar 1: Routine
+  // App Settings snapshot
+  appSettings: ChatAppSettingsSummarySchema.optional(),
+
+  // Pillar 1: Routine & Schedule
   routine: z
     .object({
-      timeBlocks7d: z.array(ChatTimeBlockSummarySchema).max(120).default([]),
+      timeBlocks7d: z.array(ChatTimeBlockSummarySchema).max(180).default([]),
       dailyVitals: ChatDailyVitalsSummarySchema.optional(),
       pomodoro: ChatPomodoroSummarySchema.optional(),
     })
@@ -235,9 +316,9 @@ export const ChatSsotContextSchema = z.object({
   // Pillar 2: Academics
   academics: z
     .object({
-      absenceAlertCourseIds: z.array(EntityIdSchema).max(40).default([]),
-      upcomingDeadlines: z.array(ChatDeadlineSummarySchema).max(40).default([]),
-      gradeSimPresets: z.array(ChatGradePresetSummarySchema).max(30).default([]),
+      absenceAlertCourseIds: z.array(EntityIdSchema).max(60).default([]),
+      upcomingDeadlines: z.array(ChatDeadlineSummarySchema).max(60).default([]),
+      gradeSimPresets: z.array(ChatGradePresetSummarySchema).max(50).default([]),
     })
     .optional(),
 
@@ -246,15 +327,15 @@ export const ChatSsotContextSchema = z.object({
     .object({
       sessions14d: z
         .array(ChatTutoringSessionSummarySchema)
-        .max(120)
+        .max(160)
         .default([]),
-      tuitionDueClassIds: z.array(EntityIdSchema).max(40).default([]),
+      tuitionDueClassIds: z.array(EntityIdSchema).max(60).default([]),
       monthCollectedRevenue: NonNegativeMoneySchema.default(0),
       totalUnpaidTuition: NonNegativeMoneySchema.default(0),
     })
     .optional(),
 
-  // Pillar 4: Code Lab
+  // Pillar 4: Code Lab (legacy / snippets)
   codelab: z
     .object({
       dueFlashcardsByTopic: z
@@ -275,28 +356,41 @@ export const ChatSsotContextSchema = z.object({
 export type ChatSsotContext = z.infer<typeof ChatSsotContextSchema>;
 
 /* ============================================================================
- * Proposed Actions (Human-in-the-Loop Drafts — 6 Action Types)
+ * Proposed Actions — Full CRUD + Utilities (30 Action Types across all Pillars)
  * ========================================================================== */
+
+// --- A. Lịch trình (TimeBlocks) ---
 
 export const CreateTimeBlockActionSchema = z.object({
   type: z.literal("create_time_block"),
   title: z.string().trim().min(1).max(240),
   dateKey: DateKeySchema,
   startTimeHm: TimeHmSchema,
-  durationMin: z.number().int().min(15).max(360),
+  durationMin: z.number().int().min(15).max(480),
   category: TimeBlockCategorySchema,
+  note: z.string().trim().max(1000).optional(),
   recurrenceDays: z.array(DayOfWeekSchema).max(7).optional(),
 });
 
-export const ScheduleTutoringSessionActionSchema = z.object({
-  type: z.literal("schedule_tutoring_session"),
-  classId: EntityIdSchema,
-  dateKey: DateKeySchema,
-  startTimeHm: TimeHmSchema,
-  durationMin: z.number().int().min(30).max(240),
-  mode: TutoringSessionModeSchema,
-  status: z.enum(["scheduled", "makeup_pending"]),
-  topic: z.string().trim().max(240).optional(),
+export const UpdateTimeBlockActionSchema = z.object({
+  type: z.literal("update_time_block"),
+  blockId: EntityIdSchema,
+  currentTitle: z.string().trim().max(240).optional(),
+  title: z.string().trim().min(1).max(240).optional(),
+  dateKey: DateKeySchema.optional(),
+  startTimeHm: TimeHmSchema.optional(),
+  durationMin: z.number().int().min(15).max(480).optional(),
+  category: TimeBlockCategorySchema.optional(),
+  note: z.string().trim().max(1000).optional(),
+  completed: z.boolean().optional(),
+  recurrenceDays: z.array(DayOfWeekSchema).max(7).optional(),
+});
+
+export const DeleteTimeBlockActionSchema = z.object({
+  type: z.literal("delete_time_block"),
+  blockId: EntityIdSchema,
+  title: z.string().trim().min(1).max(240),
+  reason: z.string().trim().max(240).optional(),
 });
 
 export const RescheduleScheduleItemActionSchema = z
@@ -304,6 +398,7 @@ export const RescheduleScheduleItemActionSchema = z
     type: z.literal("reschedule_schedule_item"),
     itemKind: z.enum(["time_block", "tutoring_session"]),
     itemId: EntityIdSchema,
+    itemLabel: z.string().trim().max(240).optional(),
     fromDateKey: DateKeySchema,
     fromStartTimeHm: TimeHmSchema,
     toDateKey: DateKeySchema,
@@ -319,25 +414,7 @@ export const RescheduleScheduleItemActionSchema = z
     },
   );
 
-export const CreateAcademicDeadlineActionSchema = z.object({
-  type: z.literal("create_academic_deadline"),
-  courseId: EntityIdSchema,
-  kind: DeadlineKindSchema,
-  title: z.string().trim().min(1).max(240),
-  dueDateIso: IsoDateTimeStringSchema,
-  subtasks: z
-    .array(z.string().trim().min(1).max(240))
-    .max(CHAT_MAX_DEADLINE_SUBTASKS)
-    .default([]),
-});
-
-export const SaveCodelabSnippetActionSchema = z.object({
-  type: z.literal("save_codelab_snippet"),
-  techTag: CodeTechTagSchema,
-  title: z.string().trim().min(1).max(240),
-  solution: z.string().trim().max(4000),
-  code: z.string().max(20_000),
-});
+// --- B. Học vụ (Courses, Attendance, Deadlines, GPA) ---
 
 export const UpsertAcademicCourseActionSchema = z.object({
   type: z.literal("upsert_academic_course"),
@@ -362,41 +439,302 @@ export const DeleteAcademicCourseActionSchema = z.object({
   reason: z.string().trim().max(240).optional(),
 });
 
+export const RecordCourseAttendanceActionSchema = z.object({
+  type: z.literal("record_course_attendance"),
+  courseId: EntityIdSchema,
+  courseName: z.string().trim().max(200).optional(),
+  status: z.enum(["attended", "absent"]),
+  dateKey: DateKeySchema.optional(),
+});
+
+export const CreateAcademicDeadlineActionSchema = z.object({
+  type: z.literal("create_academic_deadline"),
+  courseId: EntityIdSchema,
+  kind: DeadlineKindSchema,
+  title: z.string().trim().min(1).max(240),
+  dueDateIso: IsoDateTimeStringSchema,
+  priority: DeadlinePrioritySchema.optional(),
+  subtasks: z
+    .array(z.string().trim().min(1).max(240))
+    .max(CHAT_MAX_DEADLINE_SUBTASKS)
+    .default([]),
+});
+
+export const UpdateAcademicDeadlineActionSchema = z.object({
+  type: z.literal("update_academic_deadline"),
+  deadlineId: EntityIdSchema,
+  currentTitle: z.string().trim().max(240).optional(),
+  courseId: EntityIdSchema.optional(),
+  kind: DeadlineKindSchema.optional(),
+  title: z.string().trim().min(1).max(240).optional(),
+  dueDateIso: IsoDateTimeStringSchema.optional(),
+  priority: DeadlinePrioritySchema.optional(),
+  status: DeadlineStatusSchema.optional(),
+  subtasks: z
+    .array(
+      z.object({
+        title: z.string().trim().min(1).max(240),
+        done: z.boolean().default(false),
+      }),
+    )
+    .max(20)
+    .optional(),
+});
+
+export const DeleteAcademicDeadlineActionSchema = z.object({
+  type: z.literal("delete_academic_deadline"),
+  deadlineId: EntityIdSchema,
+  title: z.string().trim().min(1).max(240),
+  reason: z.string().trim().max(240).optional(),
+});
+
+export const UpsertGradePresetActionSchema = z.object({
+  type: z.literal("upsert_grade_preset"),
+  presetId: EntityIdSchema.optional(),
+  courseId: EntityIdSchema.optional(),
+  courseName: z.string().trim().min(1).max(200),
+  credits: z.number().int().min(1).max(20).optional(),
+  weightAttendance: z.number().int().min(0).max(80).optional(),
+  weightMidterm: z.number().int().min(0).max(80).optional(),
+  scoreAttendance: ScoreTenSchema.optional(),
+  scoreMidterm: ScoreTenSchema.optional(),
+  scoreFinalMock: ScoreTenSchema.optional(),
+});
+
+export const DeleteGradePresetActionSchema = z.object({
+  type: z.literal("delete_grade_preset"),
+  presetId: EntityIdSchema,
+  courseName: z.string().trim().min(1).max(200),
+  reason: z.string().trim().max(240).optional(),
+});
+
+// --- C. Dạy thêm (Tutoring Classes, Sessions, Tuition, Lesson Logs) ---
+
 export const CreateTutoringClassActionSchema = z.object({
   type: z.literal("create_tutoring_class"),
   studentName: z.string().trim().min(1).max(120),
   subject: z.string().trim().min(1).max(160),
+  phone: z.string().trim().max(40).optional(),
   feePerSession: NonNegativeMoneySchema,
   cycleLength: z.number().int().min(1).max(60).default(8),
   mode: TutoringSessionModeSchema.default("Offline"),
   dayOfWeek: DayOfWeekSchema.optional(),
   startTimeHm: TimeHmSchema.optional(),
   durationMin: z.number().int().min(30).max(240).default(90),
+  nextHomework: z.string().trim().max(1000).optional(),
+  recurringSlots: z.array(ChatTutoringRecurringSlotSchema).max(14).optional(),
+});
+
+export const UpdateTutoringClassActionSchema = z.object({
+  type: z.literal("update_tutoring_class"),
+  classId: EntityIdSchema,
+  currentLabel: z.string().trim().max(200).optional(),
+  studentName: z.string().trim().min(1).max(120).optional(),
+  subject: z.string().trim().min(1).max(160).optional(),
+  phone: z.string().trim().max(40).optional(),
+  feePerSession: NonNegativeMoneySchema.optional(),
+  cycleLength: z.number().int().min(1).max(60).optional(),
+  taughtInCycle: NonNegativeIntSchema.optional(),
+  unpaidAmount: NonNegativeMoneySchema.optional(),
+  nextHomework: z.string().trim().max(1000).optional(),
+  understanding: UnderstandingLevelSchema.optional(),
+  recurringSlots: z.array(ChatTutoringRecurringSlotSchema).max(14).optional(),
+});
+
+export const DeleteTutoringClassActionSchema = z.object({
+  type: z.literal("delete_tutoring_class"),
+  classId: EntityIdSchema,
+  studentName: z.string().trim().min(1).max(120),
+  subject: z.string().trim().max(160).optional(),
+  reason: z.string().trim().max(240).optional(),
+});
+
+export const ScheduleTutoringSessionActionSchema = z.object({
+  type: z.literal("schedule_tutoring_session"),
+  classId: EntityIdSchema,
+  dateKey: DateKeySchema,
+  startTimeHm: TimeHmSchema,
+  durationMin: z.number().int().min(30).max(240),
+  mode: TutoringSessionModeSchema,
+  status: z.enum(["scheduled", "makeup_pending"]),
+  topic: z.string().trim().max(240).optional(),
+  sessionNote: z.string().trim().max(2000).optional(),
+});
+
+export const UpdateTutoringSessionActionSchema = z.object({
+  type: z.literal("update_tutoring_session"),
+  sessionId: EntityIdSchema,
+  currentLabel: z.string().trim().max(240).optional(),
+  classId: EntityIdSchema.optional(),
+  dateKey: DateKeySchema.optional(),
+  startTimeHm: TimeHmSchema.optional(),
+  durationMin: z.number().int().min(30).max(240).optional(),
+  mode: TutoringSessionModeSchema.optional(),
+  status: TutoringSessionStatusSchema.optional(),
+  topic: z.string().trim().min(1).max(240).optional(),
+  sessionNote: z.string().trim().max(2000).optional(),
+});
+
+export const CompleteTutoringSessionActionSchema = z.object({
+  type: z.literal("complete_tutoring_session"),
+  sessionId: EntityIdSchema,
+  classId: EntityIdSchema.optional(),
+  studentName: z.string().trim().max(120).optional(),
+  topic: z.string().trim().max(240).optional(),
+});
+
+export const DeleteTutoringSessionActionSchema = z.object({
+  type: z.literal("delete_tutoring_session"),
+  sessionId: EntityIdSchema,
+  label: z.string().trim().min(1).max(240),
+  reason: z.string().trim().max(240).optional(),
+});
+
+export const CollectTutoringTuitionActionSchema = z.object({
+  type: z.literal("collect_tutoring_tuition"),
+  classId: EntityIdSchema,
+  studentName: z.string().trim().max(120).optional(),
+  amountPreview: NonNegativeMoneySchema.optional(),
+  monthKey: MonthKeySchema.optional(),
+  note: z.string().trim().max(500).optional(),
+});
+
+export const SaveTutoringLessonLogActionSchema = z.object({
+  type: z.literal("save_tutoring_lesson_log"),
+  classId: EntityIdSchema,
+  studentName: z.string().trim().max(120).optional(),
+  dateKey: DateKeySchema,
+  topic: z.string().trim().min(1).max(240),
+  understanding: UnderstandingLevelSchema.default(4),
+  homework: z.string().trim().max(1000).default(""),
+});
+
+export const DeleteTutoringLessonLogActionSchema = z.object({
+  type: z.literal("delete_tutoring_lesson_log"),
+  classId: EntityIdSchema,
+  logId: EntityIdSchema,
+  topic: z.string().trim().max(240).optional(),
+});
+
+// --- D. Nhịp sống & Sức khỏe (Hydration, Sleep, Workout) ---
+
+export const LogHydrationActionSchema = z.object({
+  type: z.literal("log_hydration"),
+  dateKey: DateKeySchema.optional(),
+  drinkType: HydrationDrinkTypeSchema.default("water"),
+  volumeMl: z.number().int().min(30).max(2000),
+});
+
+export const LogSleepActionSchema = z.object({
+  type: z.literal("log_sleep"),
+  dateKey: DateKeySchema.optional(),
+  sleepHours: z.number().min(0.5).max(24),
+  bedtimeHm: TimeHmSchema.optional(),
+  wakeHm: TimeHmSchema.optional(),
+  quality: UnderstandingLevelSchema.optional(),
+  feeling: SleepFeelingSchema.optional(),
+  lateReason: SleepLateReasonSchema.nullable().optional(),
+});
+
+export const LogWorkoutActionSchema = z.object({
+  type: z.literal("log_workout"),
+  dateKey: DateKeySchema.optional(),
+  activityType: WorkoutActivityTypeSchema.default("gym"),
+  durationMin: z.number().int().min(5).max(360),
+  intensity: WorkoutIntensitySchema.default("moderate"),
+  note: z.string().trim().max(300).optional(),
+});
+
+export const DeleteHealthLogActionSchema = z.object({
+  type: z.literal("delete_health_log"),
+  dateKey: DateKeySchema.optional(),
+  logKind: z.enum(["hydration", "workout"]),
+  logId: EntityIdSchema,
+  label: z.string().trim().max(200).optional(),
+});
+
+// --- E. Tiện ích hệ thống & Code Lab ---
+
+export const ControlPomodoroActionSchema = z.object({
+  type: z.literal("control_pomodoro"),
+  command: z.enum([
+    "start",
+    "pause",
+    "resume",
+    "reset",
+    "complete_early",
+    "add_minutes",
+  ]),
+  durationMin: z.number().int().min(1).max(180).optional(),
+  focusLabel: z.string().trim().max(160).optional(),
+});
+
+export const UpdateAppSettingsActionSchema = z.object({
+  type: z.literal("update_app_settings"),
+  theme: z.enum(["dark", "light", "system"]).optional(),
+  waterGoalMl: z.number().int().min(500).max(6000).optional(),
+  sleepGoalHours: z.number().min(4).max(12).optional(),
+  workoutGoalDays: z.number().int().min(1).max(7).optional(),
+  weightKg: z.number().min(30).max(180).optional(),
+  privacyMode: z.boolean().optional(),
+  hapticsEnabled: z.boolean().optional(),
+  gpuSaverMode: z.boolean().optional(),
+  displayName: z.string().trim().min(1).max(60).optional(),
+});
+
+export const NavigateAppActionSchema = z.object({
+  type: z.literal("navigate_app"),
+  tab: z.enum(["routine", "schedule", "academics", "tutoring"]),
+  subTab: z.string().trim().max(40).optional(),
+  dateKey: DateKeySchema.optional(),
+});
+
+export const SaveCodelabSnippetActionSchema = z.object({
+  type: z.literal("save_codelab_snippet"),
+  techTag: CodeTechTagSchema,
+  title: z.string().trim().min(1).max(240),
+  solution: z.string().trim().max(4000),
+  code: z.string().max(20_000),
 });
 
 export const ChatProposedActionSchema = z.discriminatedUnion("type", [
   CreateTimeBlockActionSchema,
-  ScheduleTutoringSessionActionSchema,
+  UpdateTimeBlockActionSchema,
+  DeleteTimeBlockActionSchema,
   RescheduleScheduleItemActionSchema,
-  CreateAcademicDeadlineActionSchema,
-  SaveCodelabSnippetActionSchema,
   UpsertAcademicCourseActionSchema,
   DeleteAcademicCourseActionSchema,
+  RecordCourseAttendanceActionSchema,
+  CreateAcademicDeadlineActionSchema,
+  UpdateAcademicDeadlineActionSchema,
+  DeleteAcademicDeadlineActionSchema,
+  UpsertGradePresetActionSchema,
+  DeleteGradePresetActionSchema,
   CreateTutoringClassActionSchema,
+  UpdateTutoringClassActionSchema,
+  DeleteTutoringClassActionSchema,
+  ScheduleTutoringSessionActionSchema,
+  UpdateTutoringSessionActionSchema,
+  CompleteTutoringSessionActionSchema,
+  DeleteTutoringSessionActionSchema,
+  CollectTutoringTuitionActionSchema,
+  SaveTutoringLessonLogActionSchema,
+  DeleteTutoringLessonLogActionSchema,
+  LogHydrationActionSchema,
+  LogSleepActionSchema,
+  LogWorkoutActionSchema,
+  DeleteHealthLogActionSchema,
+  ControlPomodoroActionSchema,
+  UpdateAppSettingsActionSchema,
+  NavigateAppActionSchema,
+  SaveCodelabSnippetActionSchema,
 ]);
 
 export type CreateTimeBlockAction = z.infer<typeof CreateTimeBlockActionSchema>;
-export type ScheduleTutoringSessionAction = z.infer<
-  typeof ScheduleTutoringSessionActionSchema
->;
+export type UpdateTimeBlockAction = z.infer<typeof UpdateTimeBlockActionSchema>;
+export type DeleteTimeBlockAction = z.infer<typeof DeleteTimeBlockActionSchema>;
 export type RescheduleScheduleItemAction = z.infer<
   typeof RescheduleScheduleItemActionSchema
->;
-export type CreateAcademicDeadlineAction = z.infer<
-  typeof CreateAcademicDeadlineActionSchema
->;
-export type SaveCodelabSnippetAction = z.infer<
-  typeof SaveCodelabSnippetActionSchema
 >;
 export type UpsertAcademicCourseAction = z.infer<
   typeof UpsertAcademicCourseActionSchema
@@ -404,10 +742,99 @@ export type UpsertAcademicCourseAction = z.infer<
 export type DeleteAcademicCourseAction = z.infer<
   typeof DeleteAcademicCourseActionSchema
 >;
+export type RecordCourseAttendanceAction = z.infer<
+  typeof RecordCourseAttendanceActionSchema
+>;
+export type CreateAcademicDeadlineAction = z.infer<
+  typeof CreateAcademicDeadlineActionSchema
+>;
+export type UpdateAcademicDeadlineAction = z.infer<
+  typeof UpdateAcademicDeadlineActionSchema
+>;
+export type DeleteAcademicDeadlineAction = z.infer<
+  typeof DeleteAcademicDeadlineActionSchema
+>;
+export type UpsertGradePresetAction = z.infer<
+  typeof UpsertGradePresetActionSchema
+>;
+export type DeleteGradePresetAction = z.infer<
+  typeof DeleteGradePresetActionSchema
+>;
 export type CreateTutoringClassAction = z.infer<
   typeof CreateTutoringClassActionSchema
 >;
+export type UpdateTutoringClassAction = z.infer<
+  typeof UpdateTutoringClassActionSchema
+>;
+export type DeleteTutoringClassAction = z.infer<
+  typeof DeleteTutoringClassActionSchema
+>;
+export type ScheduleTutoringSessionAction = z.infer<
+  typeof ScheduleTutoringSessionActionSchema
+>;
+export type UpdateTutoringSessionAction = z.infer<
+  typeof UpdateTutoringSessionActionSchema
+>;
+export type CompleteTutoringSessionAction = z.infer<
+  typeof CompleteTutoringSessionActionSchema
+>;
+export type DeleteTutoringSessionAction = z.infer<
+  typeof DeleteTutoringSessionActionSchema
+>;
+export type CollectTutoringTuitionAction = z.infer<
+  typeof CollectTutoringTuitionActionSchema
+>;
+export type SaveTutoringLessonLogAction = z.infer<
+  typeof SaveTutoringLessonLogActionSchema
+>;
+export type DeleteTutoringLessonLogAction = z.infer<
+  typeof DeleteTutoringLessonLogActionSchema
+>;
+export type LogHydrationAction = z.infer<typeof LogHydrationActionSchema>;
+export type LogSleepAction = z.infer<typeof LogSleepActionSchema>;
+export type LogWorkoutAction = z.infer<typeof LogWorkoutActionSchema>;
+export type DeleteHealthLogAction = z.infer<typeof DeleteHealthLogActionSchema>;
+export type ControlPomodoroAction = z.infer<typeof ControlPomodoroActionSchema>;
+export type UpdateAppSettingsAction = z.infer<
+  typeof UpdateAppSettingsActionSchema
+>;
+export type NavigateAppAction = z.infer<typeof NavigateAppActionSchema>;
+export type SaveCodelabSnippetAction = z.infer<
+  typeof SaveCodelabSnippetActionSchema
+>;
 export type ChatProposedAction = z.infer<typeof ChatProposedActionSchema>;
+
+/**
+ * Hybrid Execution Policy (Pure Shared Helper):
+ * Destructive deletes & financial tuition settlements ALWAYS require explicit
+ * user confirmation before committing. All safe Add/Edit/Utility actions can
+ * auto-execute immediately (when batch size <= CHAT_HYBRID_AUTO_MAX_ACTIONS
+ * and not flagged as suspected duplicate).
+ */
+export function isConfirmationRequiredAction(
+  action: ChatProposedAction,
+): boolean {
+  switch (action.type) {
+    case "delete_time_block":
+    case "delete_academic_course":
+    case "delete_academic_deadline":
+    case "delete_grade_preset":
+    case "delete_tutoring_class":
+    case "delete_tutoring_session":
+    case "delete_tutoring_lesson_log":
+    case "delete_health_log":
+    case "collect_tutoring_tuition":
+      return true;
+    default:
+      return false;
+  }
+}
+
+export function isDestructiveDeleteAction(
+  action: ChatProposedAction,
+): boolean {
+  return action.type.startsWith("delete_");
+}
 
 /* ============================================================================
  * Chat HTTP Request & Response Contracts (`/api/chat`)

@@ -74,7 +74,7 @@ export function WorkoutSheet({
     >
       <div className="space-y-4 pb-2">
         {/* Weekly Cadence */}
-        <div className="flex items-center justify-between rounded-2xl border border-border-glass bg-surface-subtle/60 px-3.5 py-2.5">
+        <div className="tanage-tint-emerald flex items-center justify-between rounded-2xl border px-3.5 py-2.5">
           <div>
             <p className="text-[11px] text-text-muted">7 ngày gần nhất</p>
             <p className="tanage-tabular text-[15px] font-extrabold text-text-main">

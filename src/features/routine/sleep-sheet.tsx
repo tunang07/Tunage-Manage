@@ -110,7 +110,7 @@ export function SleepSheet({
     >
       <div className="space-y-4 pb-2">
         {/* Tomorrow-class-aware Bedtime Recommendation */}
-        <div className="rounded-2xl border border-border-glass bg-surface-subtle/60 p-3.5">
+        <div className="tanage-tint-indigo rounded-2xl border p-3.5">
           <div className="flex items-center justify-between gap-2">
             <span className="text-[12px] font-semibold text-text-muted">
               {tomorrowAdvice.earliestEventTitle

@@ -105,8 +105,8 @@ export default defineConfig({
           client_mode: ["navigate-existing", "auto"],
         },
         orientation: "portrait-primary",
-        theme_color: "#0A1310",
-        background_color: "#0A1310",
+        theme_color: "#0F1C18",
+        background_color: "#0F1C18",
         categories: ["productivity", "education"],
         shortcuts: [
           {

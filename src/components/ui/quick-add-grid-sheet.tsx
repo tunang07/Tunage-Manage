@@ -15,27 +15,31 @@ const GRID_ITEMS: readonly {
   readonly subtitle: string;
   readonly icon: typeof CalendarDays;
   readonly accentClass: string;
+  readonly tintClass: string;
 }[] = [
   {
     mode: "schedule",
     title: "Lịch trình",
     subtitle: "Thêm khung giờ mới",
     icon: CalendarDays,
-    accentClass: "bg-accent-lime/20 text-primary dark:text-accent-lime",
+    accentClass: "bg-sky-500/20 text-sky-700 dark:text-sky-300",
+    tintClass: "tanage-tint-sky",
   },
   {
     mode: "academic",
     title: "Học vụ",
     subtitle: "Deadline hoặc lịch thi",
     icon: GraduationCap,
-    accentClass: "bg-highlight-gold/20 text-highlight-gold",
+    accentClass: "bg-amber-500/20 text-amber-700 dark:text-amber-300",
+    tintClass: "tanage-tint-amber",
   },
   {
     mode: "tutoring",
     title: "Ca dạy",
     subtitle: "Xếp buổi dạy thêm",
     icon: Users,
-    accentClass: "bg-primary/15 text-primary dark:bg-primary/40 dark:text-primary-foreground",
+    accentClass: "bg-emerald-500/20 text-emerald-700 dark:text-emerald-300",
+    tintClass: "tanage-tint-emerald",
   },
 ] as const;
 
@@ -62,7 +66,7 @@ export function QuickAddGridSheet({
                 onOpenChange(false);
                 onSelectMode(item.mode);
               }}
-              className="tanage-chrome tanage-glass-card flex min-h-[112px] flex-col items-start justify-between rounded-3xl p-3.5 text-left transition-transform active:scale-97"
+              className={`tanage-chrome tanage-glass-card ${item.tintClass} flex min-h-[112px] flex-col items-start justify-between rounded-3xl p-3.5 text-left transition-transform active:scale-97`}
             >
               <span
                 className={`flex h-10 w-10 items-center justify-center rounded-2xl ${item.accentClass}`}

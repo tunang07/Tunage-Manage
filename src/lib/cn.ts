@@ -47,12 +47,12 @@ export const connectivityPillVariants = cva(
 );
 
 export const tabItemVariants = cva(
-  "tanage-chrome relative flex min-h-[48px] min-w-[44px] flex-1 flex-col items-center justify-center gap-1 rounded-2xl px-1 py-1.5 text-[11px] font-medium transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent-lime active:scale-[0.97]",
+  "tanage-chrome relative flex min-h-[48px] min-w-[44px] flex-1 flex-col items-center justify-center gap-1 rounded-2xl px-1 py-1.5 text-[11px] font-medium transition-all duration-150 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent-lime active:scale-[0.97]",
   {
     variants: {
       active: {
-        true: "text-primary dark:text-accent-lime font-semibold",
-        false: "text-text-muted hover:text-text-main",
+        true: "bg-primary/10 text-primary dark:bg-accent-lime/12 dark:text-accent-lime font-semibold shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]",
+        false: "text-text-muted hover:bg-surface-subtle/60 hover:text-text-main",
       },
     },
     defaultVariants: {

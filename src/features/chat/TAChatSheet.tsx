@@ -30,6 +30,8 @@ import type {
 import {
   CHAT_HISTORY_MAX_MESSAGES,
   CHAT_MESSAGE_MAX_CHARS,
+  isConfirmationRequiredAction,
+  isDestructiveDeleteAction,
 } from "../../../shared/contracts";
 import { useShellPortal } from "@/app/shell/shell-portal-context";
 import { grantFilePickerGrace } from "@/auth/appLock";
@@ -40,6 +42,7 @@ import { dismissVirtualKeyboard } from "@/hooks/use-visual-viewport-keyboard";
 import { cn } from "@/lib/cn";
 import { haptics } from "@/lib/haptics";
 import { createSafeId } from "@/lib/safe-id";
+import { useTheme } from "@/pwa/theme";
 import { useSyncTelemetry } from "@/queries/use-sync-telemetry";
 import {
   showOptimisticUndoToast,
@@ -47,7 +50,10 @@ import {
 } from "@/queries/use-undo-mutation";
 import { useDeviceSettingsStore } from "@/stores/device-settings-store";
 import type { SettingsSectionId } from "@/stores/ui-shell-store";
-import { buildProposalDraftsWithDedupe } from "./action-dedupe";
+import {
+  buildProposalDraftsWithDedupe,
+  classifyHybridExecutionBatch,
+} from "./action-dedupe";
 import type { DedupeReferenceData } from "./action-dedupe";
 import { BotMascot } from "./BotMascot";
 import { sendChatTurn } from "./chat-api";
@@ -58,6 +64,7 @@ import {
   confirmPendingExitOrReset,
   countUnsavedProposalDrafts,
   createInitialChatSessionState,
+  markAutoExecutedUndoneInMessages,
   markSelectedDraftsSavedInMessages,
   removeDraftFromMessages,
   requestSessionExitOrReset,
@@ -103,6 +110,9 @@ export interface TAChatSheetProps {
   readonly activeTab: PillarTabId;
   readonly onOpenChange: (open: boolean) => void;
   readonly onOpenSettingsSection: (section: SettingsSectionId) => void;
+  readonly onNavigateTab?: (
+    tab: "routine" | "schedule" | "academics" | "tutoring",
+  ) => void;
 }
 
 const EMPTY_DEDUPE_REF: DedupeReferenceData = {
@@ -112,6 +122,7 @@ const EMPTY_DEDUPE_REF: DedupeReferenceData = {
   snippets: [],
   courses: [],
   tutoringClasses: [],
+  gradePresets: [],
 };
 
 export function TAChatSheet({
@@ -119,9 +130,11 @@ export function TAChatSheet({
   activeTab,
   onOpenChange,
   onOpenSettingsSection,
+  onNavigateTab,
 }: TAChatSheetProps) {
   const overlayId = useId();
   const { registerOverlay, unregisterOverlay } = useShellPortal();
+  const { setPreference: setThemePreference } = useTheme();
   const appLock = useOptionalAppLock();
   const syncTelemetry = useSyncTelemetry();
   const undoMutation = useUndoMutation();
@@ -239,8 +252,21 @@ export function TAChatSheet({
       snippets: snapshot.snippets,
       courses: snapshot.courses,
       tutoringClasses: snapshot.tutoringClasses,
+      gradePresets: snapshot.gradePresets,
     };
   }, [snapshot]);
+
+  const runtimeHooks = useMemo(
+    () => ({
+      onSetTheme: setThemePreference,
+      onNavigateTab: (
+        tab: "routine" | "schedule" | "academics" | "tutoring",
+      ) => {
+        onNavigateTab?.(tab);
+      },
+    }),
+    [onNavigateTab, setThemePreference],
+  );
 
   // 0ms Offline Proactive Briefing cards
   const briefingCards = useMemo(() => {
@@ -614,24 +640,87 @@ export function TAChatSheet({
           snippets: liveSnap.snippets,
           courses: liveSnap.courses,
           tutoringClasses: liveSnap.tutoringClasses,
+          gradePresets: liveSnap.gradePresets,
         };
 
-        const drafts = buildProposalDraftsWithDedupe(
+        const rawDrafts = buildProposalDraftsWithDedupe(
           res.data.proposedActions,
           liveDedupeRef,
         );
-        const hasDup = drafts.some((d) => d.suspectedDuplicate);
-        const replyMood: ChatMood = hasDup ? "alert" : res.data.mood;
+        const hybrid = classifyHybridExecutionBatch(rawDrafts);
 
-        haptics.tick();
+        let finalDrafts = rawDrafts;
+        let autoExecutedUndoId: string | null = null;
+        const botMsgId = createSafeId("msg_a");
+
+        if (hybrid.autoExecuteDrafts.length > 0) {
+          try {
+            const autoResult = await commitChatProposalsBatch(
+              hybrid.autoExecuteDrafts.map((d) => d.action),
+              { runtimeHooks, modeLabel: "auto" },
+            );
+            if (autoResult.committedCount > 0) {
+              const autoIdSet = new Set(
+                hybrid.autoExecuteDrafts.map((d) => d.draftId),
+              );
+              autoExecutedUndoId = autoResult.undoId;
+              finalDrafts = rawDrafts.map((d) =>
+                autoIdSet.has(d.draftId)
+                  ? { ...d, saved: true, autoExecuted: true }
+                  : d,
+              );
+              haptics.success();
+              showOptimisticUndoToast(
+                autoResult.summaryLabel,
+                autoResult.undoId,
+                (id) => {
+                  undoMutation.mutate(id, {
+                    onSuccess: () => {
+                      setSessionState((prev) => ({
+                        ...prev,
+                        messages: markAutoExecutedUndoneInMessages(
+                          prev.messages,
+                          botMsgId,
+                        ),
+                      }));
+                      void refreshLiveSnapshot();
+                    },
+                  });
+                },
+              );
+              void refreshLiveSnapshot();
+            }
+          } catch {
+            // Fall back cleanly to manual confirmation cards if auto-commit fails
+            finalDrafts = rawDrafts;
+          }
+        }
+
+        const hasDup = finalDrafts.some((d) => !d.saved && d.suspectedDuplicate);
+        const hasPendingDelete = finalDrafts.some(
+          (d) => !d.saved && isDestructiveDeleteAction(d.action),
+        );
+        const replyMood: ChatMood =
+          hasDup || hasPendingDelete
+            ? "alert"
+            : autoExecutedUndoId !== null
+              ? "happy"
+              : res.data.mood;
+
+        if (!autoExecutedUndoId) {
+          haptics.tick();
+        }
         setBaseMood(replyMood);
 
         const botMsg: ChatSessionMessage = {
-          id: createSafeId("msg_a"),
+          id: botMsgId,
           role: "assistant",
           content: res.data.reply,
           mood: replyMood,
-          drafts,
+          drafts: finalDrafts,
+          autoExecutedUndoId,
+          autoExecutedUndone: false,
+          heldForLargeBatch: hybrid.heldForLargeBatch,
           followUpChips: res.data.followUpChips,
           createdAt: Date.now(),
         };
@@ -673,8 +762,10 @@ export function TAChatSheet({
       inputText,
       messages,
       refreshLiveSnapshot,
+      runtimeHooks,
       sending,
       snapshot,
+      undoMutation,
     ],
   );
 
@@ -697,6 +788,7 @@ export function TAChatSheet({
       try {
         const result = await commitChatProposalsBatch(
           selectedDrafts.map((d) => d.action),
+          { runtimeHooks, modeLabel: "manual" },
         );
         if (result.committedCount > 0) {
           haptics.success();
@@ -731,7 +823,23 @@ export function TAChatSheet({
         setSavingMessageId(null);
       }
     },
-    [messages, refreshLiveSnapshot, savingMessageId, undoMutation],
+    [messages, refreshLiveSnapshot, runtimeHooks, savingMessageId, undoMutation],
+  );
+
+  const handleUndoAutoExecutedMessage = useCallback(
+    (messageId: string, undoId: string) => {
+      haptics.tick();
+      undoMutation.mutate(undoId, {
+        onSuccess: () => {
+          setSessionState((prev) => ({
+            ...prev,
+            messages: markAutoExecutedUndoneInMessages(prev.messages, messageId),
+          }));
+          void refreshLiveSnapshot();
+        },
+      });
+    },
+    [refreshLiveSnapshot, undoMutation],
   );
 
   const handleTextareaKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -763,7 +871,7 @@ export function TAChatSheet({
           style={sheetStyle}
           onAnimationEnd={onAnimationEnd}
           aria-describedby={undefined}
-          className="fixed inset-x-0 z-75 mx-auto flex w-full max-w-[430px] flex-col overflow-hidden rounded-t-[28px] border-t border-border-glass bg-surface-solid text-text-main shadow-2xl focus:outline-none"
+          className="tanage-sheet-surface fixed inset-x-0 z-75 mx-auto flex w-full max-w-[430px] flex-col overflow-hidden rounded-t-[28px] border-t border-border-glass text-text-main shadow-2xl focus:outline-none"
         >
           {/* Drag Handle + Minimal Clean Header Bar */}
           <div className="tanage-chrome shrink-0 border-b border-border-glass/80 px-4 pt-2 pb-2.5">
@@ -840,7 +948,7 @@ export function TAChatSheet({
                 {/* 3D Robot Hero Welcome (auto-compacts when Proactive Briefing exists) */}
                 <div
                   className={cn(
-                    "flex items-center gap-3 rounded-3xl border border-border-glass bg-surface-subtle/60 px-3.5",
+                    "tanage-glass-card tanage-tint-teal flex items-center gap-3 rounded-3xl px-3.5",
                     briefingCards.length > 0 ? "py-2.5" : "flex-col py-4 text-center",
                   )}
                 >
@@ -854,8 +962,8 @@ export function TAChatSheet({
                       Xin chào! Mình là TA-Bot
                     </h2>
                     <p className="mt-0.5 text-[12px] leading-relaxed text-text-muted">
-                      Gõ tự nhiên, dán lịch/hóa đơn hoặc gửi ảnh để mình hỗ trợ
-                      ngay nhé.
+                      Ra lệnh tự nhiên để Thêm, Sửa, Xóa mọi lịch trình, TKB,
+                      lớp dạy, học phí, sức khỏe hoặc gửi ảnh TKB nhé.
                     </p>
                   </div>
                 </div>
@@ -919,9 +1027,19 @@ export function TAChatSheet({
                   const unsavedDraftsInMsg = (msg.drafts ?? []).filter(
                     (d) => !d.saved,
                   );
-                  const selectedUnsavedCount = unsavedDraftsInMsg.filter(
+                  const selectedUnsavedDrafts = unsavedDraftsInMsg.filter(
                     (d) => d.selected,
-                  ).length;
+                  );
+                  const selectedUnsavedCount = selectedUnsavedDrafts.length;
+                  const hasSelectedDelete = selectedUnsavedDrafts.some((d) =>
+                    isDestructiveDeleteAction(d.action),
+                  );
+                  const hasSelectedConfirm = selectedUnsavedDrafts.some((d) =>
+                    isConfirmationRequiredAction(d.action),
+                  );
+                  const hasAutoExecutedInMsg = (msg.drafts ?? []).some(
+                    (d) => d.saved && d.autoExecuted,
+                  );
 
                   return (
                     <div
@@ -951,10 +1069,10 @@ export function TAChatSheet({
                           className={cn(
                             "tanage-selectable rounded-2xl px-3.5 py-2.5 text-[13.5px] leading-relaxed whitespace-pre-wrap",
                             isUser
-                              ? "rounded-br-md bg-primary text-primary-foreground"
+                              ? "rounded-br-md bg-gradient-to-br from-primary to-emerald-700 text-primary-foreground shadow-xs"
                               : msg.isError
-                                ? "rounded-bl-md border border-alert-coral/40 bg-alert-coral/10 text-text-main"
-                                : "rounded-bl-md border border-border-glass bg-surface-subtle/75 text-text-main",
+                                ? "tanage-tint-coral rounded-bl-md border text-text-main"
+                                : "tanage-tint-teal rounded-bl-md border text-text-main",
                           )}
                         >
                           {msg.imagePreviewDataUrl && (
@@ -974,9 +1092,18 @@ export function TAChatSheet({
                           )}
                         </div>
 
-                        {/* Human-in-the-Loop Editable Action Preview Cards */}
+                        {/* Action Preview & Auto-Executed Receipt Cards */}
                         {msg.drafts && msg.drafts.length > 0 && ssotContext && (
                           <div className="space-y-2">
+                            {msg.heldForLargeBatch &&
+                              unsavedDraftsInMsg.length > 0 && (
+                                <div className="rounded-xl border border-highlight-gold/40 bg-highlight-gold/10 px-2.5 py-1.5 text-[11px] font-semibold text-highlight-gold">
+                                  Batch lớn ({unsavedDraftsInMsg.length} mục) —
+                                  kiểm tra nhanh rồi bấm xác nhận 1 chạm bên
+                                  dưới nhé!
+                                </div>
+                              )}
+
                             {msg.drafts.map((draft) => (
                               <ChatActionPreviewCard
                                 key={draft.draftId}
@@ -1017,7 +1144,38 @@ export function TAChatSheet({
                               />
                             ))}
 
-                            {/* 1-Tap Batch Save Button (with Undo Toast) */}
+                            {/* Inline 1-Tap Undo Bar for Auto-Executed Actions */}
+                            {hasAutoExecutedInMsg &&
+                              msg.autoExecutedUndoId &&
+                              !msg.autoExecutedUndone && (
+                                <div className="flex items-center justify-between gap-2 rounded-2xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2">
+                                  <span className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold text-emerald-700 dark:text-accent-lime">
+                                    <Zap className="h-3.5 w-3.5 shrink-0" />
+                                    <span>Đã tự động cập nhật vào Tanage</span>
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleUndoAutoExecutedMessage(
+                                        msg.id,
+                                        msg.autoExecutedUndoId!,
+                                      )
+                                    }
+                                    className="tanage-chrome inline-flex min-h-[28px] shrink-0 items-center gap-1 rounded-xl border border-border-glass bg-surface-solid px-2.5 text-[11.5px] font-bold text-text-main active:scale-95"
+                                  >
+                                    <RotateCcw className="h-3 w-3" />
+                                    <span>Hoàn tác</span>
+                                  </button>
+                                </div>
+                              )}
+
+                            {hasAutoExecutedInMsg && msg.autoExecutedUndone && (
+                              <p className="px-1 text-[11px] font-medium text-text-muted">
+                                Đã hoàn tác các thay đổi tự động ở lượt này.
+                              </p>
+                            )}
+
+                            {/* 1-Tap Confirm / Batch Save Button (with Undo Toast) */}
                             {unsavedDraftsInMsg.length > 0 && (
                               <button
                                 type="button"
@@ -1028,19 +1186,27 @@ export function TAChatSheet({
                                 onClick={() =>
                                   void handleSaveMessageDrafts(msg.id)
                                 }
-                                className="tanage-chrome inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-2xl bg-accent-lime px-4 text-[13px] font-extrabold text-accent-lime-foreground shadow-sm transition-transform active:scale-98 disabled:opacity-45"
+                                className={cn(
+                                  "tanage-chrome inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-2xl px-4 text-[13px] font-extrabold shadow-sm transition-transform active:scale-98 disabled:opacity-45",
+                                  hasSelectedDelete
+                                    ? "bg-alert-coral text-white"
+                                    : "bg-accent-lime text-accent-lime-foreground",
+                                )}
                               >
                                 {savingMessageId === msg.id ? (
                                   <>
                                     <Loader2 className="h-4 w-4 animate-spin" />
-                                    <span>Đang lưu vào Tanage...</span>
+                                    <span>Đang thực hiện...</span>
                                   </>
                                 ) : (
                                   <>
                                     <Check className="h-4 w-4 stroke-[2.5]" />
                                     <span>
-                                      Lưu {selectedUnsavedCount} mục đã chọn vào
-                                      Tanage
+                                      {hasSelectedDelete
+                                        ? `Xác nhận xóa & thực hiện (${selectedUnsavedCount} mục)`
+                                        : hasSelectedConfirm
+                                          ? `Xác nhận thực hiện ${selectedUnsavedCount} mục`
+                                          : `Lưu ${selectedUnsavedCount} mục đã chọn vào Tanage`}
                                     </span>
                                   </>
                                 )}
@@ -1099,7 +1265,7 @@ export function TAChatSheet({
           </div>
 
           {/* Bottom Multimodal Input Composer */}
-          <div className="shrink-0 border-t border-border-glass bg-surface-solid px-3 pt-2 pb-[max(0.6rem,env(safe-area-inset-bottom,0px))]">
+          <div className="tanage-glass-chrome shrink-0 border-t border-border-glass px-3 pt-2 pb-[max(0.6rem,env(safe-area-inset-bottom,0px))]">
             {/* 0ms Offline Fast-Path Action Bar */}
             {fastPathPreviewActions.length > 0 && !sending && (
               <button
@@ -1219,8 +1385,8 @@ export function TAChatSheet({
                   onKeyDown={handleTextareaKeyDown}
                   placeholder={
                     isOffline
-                      ? 'Offline: nhập "cà phê 45k" để tách nhanh 0ms...'
-                      : "Nhắn TA-Bot, dán TKB/hóa đơn hoặc gửi ảnh..."
+                      ? 'Offline: nhập "19:30 ôn bài 60p" để tách nhanh 0ms...'
+                      : "Ra lệnh Thêm / Sửa / Xóa lịch, lớp dạy, học vụ hoặc gửi ảnh..."
                   }
                   className="block max-h-[132px] w-full resize-none overflow-y-auto bg-transparent text-[16px] leading-[22px] text-text-main placeholder:text-text-muted/70 focus:outline-none"
                 />

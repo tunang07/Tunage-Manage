@@ -419,12 +419,12 @@ export function WeeklyReviewDrawer({
             role="dialog"
             aria-modal="true"
             aria-label="Tổng kết & Nhịp tuần"
-            className="flex h-[100dvh] w-full max-w-[430px] flex-col overflow-hidden bg-canvas text-text-main shadow-2xl"
+            className="tanage-ambient-canvas flex h-[100dvh] w-full max-w-[430px] flex-col overflow-hidden text-text-main shadow-2xl"
           >
-            <div className="tanage-safe-top shrink-0 bg-canvas" />
+            <div className="tanage-safe-top tanage-glass-chrome shrink-0" />
 
             {/* Sticky Top Bar */}
-            <header className="tanage-chrome flex h-13 shrink-0 items-center justify-between gap-2 border-b border-border-glass px-4">
+            <header className="tanage-glass-chrome tanage-chrome flex h-13 shrink-0 items-center justify-between gap-2 border-b border-border-glass px-4">
               <h2 className="text-[17px] font-extrabold tracking-tight text-text-main">
                 Tổng kết
               </h2>
@@ -481,7 +481,7 @@ export function WeeklyReviewDrawer({
               {activeTab === "today" ? (
                 <div className="space-y-4 pb-6">
                   {/* Today Live Rings Card */}
-                  <section className="rounded-[24px] border border-border-glass bg-surface-solid p-5">
+                  <section className="tanage-glass-card tanage-tint-teal rounded-[24px] p-5">
                     <div className="mb-2 flex items-center justify-between">
                       <span className="text-[13px] font-bold text-text-main">
                         Nhịp hôm nay · {formatDateKeyShortVN(today)}
@@ -526,7 +526,7 @@ export function WeeklyReviewDrawer({
                   </section>
 
                   {/* 7-Day Sealed Status Strip (T2..CN) */}
-                  <section className="rounded-[24px] border border-border-glass bg-surface-solid p-4">
+                  <section className="tanage-glass-card tanage-tint-indigo rounded-[24px] p-4">
                     <div className="flex items-center justify-between">
                       <p className="text-[13px] font-bold text-text-main">
                         Tiến độ tuần này
@@ -685,7 +685,7 @@ export function WeeklyReviewDrawer({
                   )}
 
                   {/* Hero Discipline & Balance Score */}
-                  <section className="rounded-[24px] border border-border-glass bg-surface-solid p-5">
+                  <section className="tanage-glass-card tanage-tint-emerald rounded-[24px] p-5">
                     <div className="flex items-start justify-between gap-2">
                       <div>
                         <p className="text-[12px] font-semibold text-text-muted">
@@ -732,7 +732,7 @@ export function WeeklyReviewDrawer({
                   </section>
 
                   {/* 7-Day Trend Combo Chart */}
-                  <section className="rounded-[24px] border border-border-glass bg-surface-solid p-4">
+                  <section className="tanage-glass-card tanage-tint-indigo rounded-[24px] p-4">
                     <h3 className="mb-1 text-[13.5px] font-extrabold text-text-main">
                       Tập trung & Giấc ngủ (T2 – CN)
                     </h3>
@@ -741,9 +741,9 @@ export function WeeklyReviewDrawer({
 
                   {/* 4 Key Weekly Metrics */}
                   <section className="grid grid-cols-2 gap-2.5">
-                    <div className="rounded-2xl border border-border-glass bg-surface-solid p-3.5">
+                    <div className="tanage-glass-card tanage-tint-amber rounded-2xl p-3.5">
                       <p className="flex items-center gap-1.5 text-[11.5px] font-semibold text-text-muted">
-                        <Clock3 className="h-3.5 w-3.5 text-sky-400" />
+                        <Clock3 className="h-3.5 w-3.5 text-amber-400" />
                         <span>Tổng tập trung</span>
                       </p>
                       <p className="tanage-tabular mt-1.5 text-[20px] font-extrabold text-text-main">
@@ -754,7 +754,7 @@ export function WeeklyReviewDrawer({
                       </p>
                     </div>
 
-                    <div className="rounded-2xl border border-border-glass bg-surface-solid p-3.5">
+                    <div className="tanage-glass-card tanage-tint-indigo rounded-2xl p-3.5">
                       <p className="flex items-center gap-1.5 text-[11.5px] font-semibold text-text-muted">
                         <Moon className="h-3.5 w-3.5 text-indigo-400" />
                         <span>Giấc ngủ TB</span>
@@ -774,7 +774,7 @@ export function WeeklyReviewDrawer({
                       </p>
                     </div>
 
-                    <div className="rounded-2xl border border-border-glass bg-surface-solid p-3.5">
+                    <div className="tanage-glass-card tanage-tint-sky rounded-2xl p-3.5">
                       <p className="flex items-center gap-1.5 text-[11.5px] font-semibold text-text-muted">
                         <Droplets className="h-3.5 w-3.5 text-sky-500" />
                         <span>Nước uống TB</span>
@@ -787,7 +787,7 @@ export function WeeklyReviewDrawer({
                       </p>
                     </div>
 
-                    <div className="rounded-2xl border border-border-glass bg-surface-solid p-3.5">
+                    <div className="tanage-glass-card tanage-tint-emerald rounded-2xl p-3.5">
                       <p className="flex items-center gap-1.5 text-[11.5px] font-semibold text-text-muted">
                         <Dumbbell className="h-3.5 w-3.5 text-emerald-500" />
                         <span>Vận động</span>

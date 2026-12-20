@@ -282,12 +282,12 @@ export function PWASettingsDrawer({
             aria-label={
               activeSection ? SECTION_TITLES[activeSection] : "Cài đặt"
             }
-            className="flex h-[100dvh] w-full max-w-[430px] flex-col overflow-hidden bg-canvas text-text-main shadow-2xl"
+            className="tanage-ambient-canvas flex h-[100dvh] w-full max-w-[430px] flex-col overflow-hidden text-text-main shadow-2xl"
           >
-            <div className="tanage-safe-top shrink-0 bg-canvas" />
+            <div className="tanage-safe-top shrink-0 bg-transparent" />
 
             {/* Sticky Top Bar */}
-            <header className="tanage-chrome flex h-13 shrink-0 items-center justify-between gap-2 border-b border-border-glass px-3">
+            <header className="tanage-glass-chrome tanage-chrome flex h-13 shrink-0 items-center justify-between gap-2 border-b border-border-glass px-3">
               <div className="flex min-w-0 flex-1 items-center">
                 {activeSection !== null ? (
                   <button
@@ -345,7 +345,7 @@ export function PWASettingsDrawer({
                       haptics.tick();
                       setActiveSection("profile");
                     }}
-                    className="tanage-chrome flex w-full items-center gap-3.5 rounded-2xl border border-border-glass bg-surface-solid p-3.5 text-left active:scale-99"
+                    className="tanage-chrome tanage-glass-card tanage-tint-teal flex w-full items-center gap-3.5 rounded-2xl p-3.5 text-left active:scale-99"
                   >
                     <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-primary text-[16px] font-extrabold text-primary-foreground">
                       {getDisplayInitials(shownName)}
@@ -376,7 +376,7 @@ export function PWASettingsDrawer({
                     <p className="px-1.5 text-[11px] font-bold tracking-wider text-text-muted uppercase">
                       Trải nghiệm
                     </p>
-                    <div className="divide-y divide-border-glass/60 overflow-hidden rounded-2xl border border-border-glass bg-surface-solid">
+                    <div className="tanage-glass-card tanage-tint-indigo divide-y divide-border-glass/60 overflow-hidden rounded-2xl">
                       <SettingsRow
                         icon={<Palette className="h-4 w-4" />}
                         iconBgClass="bg-indigo-500/15 text-indigo-500"
@@ -406,7 +406,7 @@ export function PWASettingsDrawer({
                     <p className="px-1.5 text-[11px] font-bold tracking-wider text-text-muted uppercase">
                       Hệ thống
                     </p>
-                    <div className="divide-y divide-border-glass/60 overflow-hidden rounded-2xl border border-border-glass bg-surface-solid">
+                    <div className="tanage-glass-card tanage-tint-emerald divide-y divide-border-glass/60 overflow-hidden rounded-2xl">
                       <SettingsRow
                         icon={<Lock className="h-4 w-4" />}
                         iconBgClass="bg-emerald-500/15 text-emerald-500"

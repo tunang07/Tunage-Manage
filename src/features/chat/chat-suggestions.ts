@@ -34,14 +34,14 @@ export const SUGGESTION_CHIPS_BY_TAB: Readonly<
     ],
     quickCreate: [
       {
-        label: "Xếp block tự học tối nay",
+        label: "Ghi uống nước / tập luyện",
         prompt:
-          "Tìm khung giờ trống tối nay và đề xuất 1 time block 90 phút để tự học.",
+          "Ghi giúp mình vừa uống 500ml nước lọc và bật Pomodoro 25 phút để tập trung học.",
       },
       {
-        label: "Lịch tập thể thao tuần này",
+        label: "Xếp block tự học tối nay",
         prompt:
-          "Tìm 3 khe trống buổi chiều tuần này để xếp lịch vận động 45 phút.",
+          "Tìm khung giờ trống tối nay và thêm ngay 1 khung giờ tự học 90 phút.",
       },
     ],
   },
@@ -60,14 +60,14 @@ export const SUGGESTION_CHIPS_BY_TAB: Readonly<
     ],
     quickCreate: [
       {
-        label: "Tạo khung giờ Code Lab",
+        label: "Thêm / Sửa / Dời lịch nhanh",
         prompt:
-          "Tạo 1 khung giờ code 90 phút vào khe trống sớm nhất ngày mai để ôn luyện lập trình.",
+          "Thêm giúp mình 1 khung giờ tự học 90 phút vào khe trống đẹp nhất ngày mai.",
       },
       {
-        label: "Xếp lịch học & ôn thi",
+        label: "Dọn dẹp lịch trùng",
         prompt:
-          "Đề xuất tạo 2 khung giờ tự học cho các deadline sắp tới vào ngày mai.",
+          "Kiểm tra xem có lịch nào bị trùng hoặc thừa không và dời sang khung giờ trống giúp mình.",
       },
     ],
   },
@@ -86,14 +86,14 @@ export const SUGGESTION_CHIPS_BY_TAB: Readonly<
     ],
     quickCreate: [
       {
-        label: "Nhập thời khóa biểu chính thức",
+        label: "Nhập / Sửa thời khóa biểu",
         prompt:
-          "Hãy hướng dẫn hoặc nhập thời khóa biểu đại học chính thức giúp mình (mã môn, tên môn, thứ, tiết/giờ, phòng, giảng viên).",
+          "Mình muốn nhập hoặc cập nhật thời khóa biểu đại học chính thức, bạn sẵn sàng nhận danh sách môn hoặc ảnh TKB nhé.",
       },
       {
-        label: "Tạo deadline bài tập lớn",
+        label: "Tạo deadline & cập nhật GPA",
         prompt:
-          "Đề xuất tạo 1 deadline bài tập lớn cho môn học gần nhất kèm 4 bước subtasks cụ thể.",
+          "Thêm 1 deadline bài tập lớn cho môn học gần nhất kèm 4 bước subtasks cụ thể giúp mình.",
       },
     ],
   },
@@ -138,14 +138,14 @@ export const SUGGESTION_CHIPS_BY_TAB: Readonly<
     ],
     quickCreate: [
       {
-        label: "Tìm khe trống xếp dạy bù",
+        label: "Tạo lớp / Xếp lịch dạy bù",
         prompt:
-          "Tìm khe trống không trùng TKB đại học để đề xuất xếp lịch dạy bù cho ca đang chờ bù.",
+          "Tìm khe trống không trùng TKB đại học để xếp lịch dạy bù cho ca đang chờ bù giúp mình.",
       },
       {
-        label: "Lên lịch ca dạy phát sinh",
+        label: "Soạn tin nhắc học phí Zalo",
         prompt:
-          "Đề xuất xếp thêm 1 ca dạy 90 phút vào khe trống đẹp nhất cuối tuần này.",
+          "Soạn giúp mình mẫu tin nhắn lịch sự gửi phụ huynh nhắc học phí cho các lớp đang đến kỳ thanh toán.",
       },
     ],
   },

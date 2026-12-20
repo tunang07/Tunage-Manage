@@ -564,12 +564,13 @@ function AppShellInner({ shellRootRef }: AppShellInnerProps) {
     <>
       <div
         id="tanage-app-canvas"
+        data-active-tab={activeTab}
         inert={isOverlayOpen}
-        className="flex min-h-0 flex-1 flex-col overflow-hidden bg-canvas"
+        className="tanage-ambient-canvas flex min-h-0 flex-1 flex-col overflow-hidden"
       >
         <div
           aria-hidden="true"
-          className="tanage-safe-top w-full shrink-0 bg-canvas"
+          className="tanage-safe-top w-full shrink-0 bg-transparent"
         />
 
         {/* 1. Compact Top Header */}
@@ -577,6 +578,16 @@ function AppShellInner({ shellRootRef }: AppShellInnerProps) {
           <div className="flex items-center justify-between gap-2">
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2">
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    "h-2.5 w-2.5 shrink-0 rounded-full shadow-xs",
+                    activeTab === "routine" && "bg-sky-400",
+                    activeTab === "schedule" && "bg-accent-lime",
+                    activeTab === "academics" && "bg-blue-400",
+                    activeTab === "tutoring" && "bg-emerald-400",
+                  )}
+                />
                 <h1 className="truncate text-[17px] leading-tight font-extrabold tracking-tight text-text-main">
                   {activeTabDef.label}
                 </h1>
@@ -659,7 +670,7 @@ function AppShellInner({ shellRootRef }: AppShellInnerProps) {
 
         {!env.isInAppBrowser &&
           (shouldShowInstallBanner || shouldShowIOSInstallPrompt) && (
-            <div className="tanage-chrome mx-4 mt-2 shrink-0 rounded-2xl border border-border-glass bg-surface-glass px-3.5 py-2">
+            <div className="tanage-chrome tanage-glass-card tanage-tint-emerald mx-4 mt-2 shrink-0 rounded-2xl px-3.5 py-2">
               <div className="flex items-center justify-between gap-2">
                 <button
                   type="button"
@@ -922,6 +933,7 @@ function AppShellInner({ shellRootRef }: AppShellInnerProps) {
             activeTab={activeTab}
             onOpenChange={setChatSheetOpen}
             onOpenSettingsSection={handleOpenSettingsSectionFromChat}
+            onNavigateTab={handleSelectTab}
           />
         )}
       </Suspense>

@@ -33,7 +33,9 @@ import { academicsRepo } from "@/repositories/academics-repo";
 import { codelabRepo } from "@/repositories/codelab-repo";
 import { routineRepo } from "@/repositories/routine-repo";
 import { tutoringRepo } from "@/repositories/tutoring-repo";
+import { useDeviceSettingsStore } from "@/stores/device-settings-store";
 import { usePomodoroStore } from "@/stores/pomodoro-store";
+import { THEME_STORAGE_KEY } from "@/pwa/theme";
 
 /* ============================================================================
  * Tanage TA-Bot — Live SSOT Context Builder & 14-Day Free Slot / Conflict Engine
@@ -59,6 +61,7 @@ export interface LiveChatDataSnapshot {
   readonly snippets: readonly SnippetBugRecord[];
   readonly skillTracks: readonly SkillTrackRecord[];
   readonly readingLinks: readonly ReadingLinkRecord[];
+  readonly appSettings?: ChatSsotContext["appSettings"];
 }
 
 interface BusyInterval {
@@ -266,27 +269,52 @@ export function buildChatSsotContextFromSnapshot(
   const nowMs = nowDate.getTime();
   const minimalMode = Boolean(options.minimalMode);
 
-  const date7dEnd = addDaysToDateKey(todayDateKey, 7);
-  const date14dEnd = addDaysToDateKey(todayDateKey, 14);
+  const datePast3d = addDaysToDateKey(todayDateKey, -3);
+  const datePast7d = addDaysToDateKey(todayDateKey, -7);
+  const date30dEnd = addDaysToDateKey(todayDateKey, 30);
 
-  // Allowlists (real DB IDs)
+  // Allowlists (real DB IDs — enriched for full Add/Edit/Delete precision)
   const tutoringClassesAllowlist = snapshot.tutoringClasses
     .filter((c) => c.deletedAt === null)
-    .slice(0, 60)
+    .slice(0, 80)
     .map((cls) => ({
       id: cls.id,
       studentName: cls.studentName,
       subject: cls.subject,
+      ...(cls.phone ? { phone: cls.phone } : {}),
       feePerSession: cls.feePerSession,
       cycleLength: cls.cycleLength,
       taughtInCycle: cls.taughtInCycle,
       unpaidAmount: cls.unpaidAmount,
       mode: cls.recurringSlots?.[0]?.mode ?? ("Offline" as const),
+      understanding: cls.understanding,
+      ...(cls.nextHomework ? { nextHomework: cls.nextHomework.slice(0, 500) } : {}),
+      ...(cls.recurringSlots && cls.recurringSlots.length > 0
+        ? {
+            recurringSlots: cls.recurringSlots.slice(0, 14).map((slot) => ({
+              dayOfWeek: slot.dayOfWeek,
+              startTimeHm: slot.startTimeHm,
+              durationMin: Math.max(30, Math.min(240, Math.round(slot.durationMin))),
+              mode: slot.mode,
+            })),
+          }
+        : {}),
+      ...(cls.lessonLogs.length > 0
+        ? {
+            recentLessonLogs: cls.lessonLogs.slice(0, 6).map((log) => ({
+              id: log.id,
+              dateKey: log.dateKey,
+              topic: log.topic.slice(0, 240),
+              understanding: log.understanding,
+              ...(log.homework ? { homework: log.homework.slice(0, 400) } : {}),
+            })),
+          }
+        : {}),
     }));
 
   const coursesAllowlist = snapshot.courses
     .filter((c) => c.deletedAt === null)
-    .slice(0, 60)
+    .slice(0, 80)
     .map((crs) => ({
       id: crs.id,
       code: crs.code,
@@ -297,7 +325,9 @@ export function buildChatSsotContextFromSnapshot(
       periodLabel: crs.periodLabel,
       room: crs.room,
       lecturer: crs.lecturer,
+      ...(crs.bringNote ? { bringNote: crs.bringNote.slice(0, 500) } : {}),
       credits: crs.credits,
+      attendedCount: crs.attendedCount,
       absentCount: crs.absentCount,
       maxAllowedAbsences: crs.maxAllowedAbsences,
     }));
@@ -327,15 +357,15 @@ export function buildChatSsotContextFromSnapshot(
     tutoringSessions: snapshot.tutoringSessions,
   });
 
-  // Pillar 1: Routine
+  // Pillar 1: Routine & Schedule (-3d .. +30d for full Add/Edit/Delete reach)
   const timeBlocks7d = snapshot.timeBlocks
     .filter(
       (b) =>
         b.deletedAt === null &&
-        b.dateKey >= todayDateKey &&
-        b.dateKey <= date7dEnd,
+        b.dateKey >= datePast3d &&
+        b.dateKey <= date30dEnd,
     )
-    .slice(0, 120)
+    .slice(0, 180)
     .map((b) => ({
       id: b.id,
       dateKey: b.dateKey,
@@ -344,6 +374,10 @@ export function buildChatSsotContextFromSnapshot(
       title: b.title,
       category: b.category,
       completed: b.completed,
+      ...(b.note ? { note: b.note.slice(0, 400) } : {}),
+      ...(b.recurrenceDays && b.recurrenceDays.length > 0
+        ? { recurrenceDays: [...b.recurrenceDays] }
+        : {}),
     }));
 
   // Pillar 2: Academics
@@ -356,9 +390,12 @@ export function buildChatSsotContextFromSnapshot(
     .map((c) => c.id);
 
   const upcomingDeadlines = snapshot.deadlines
-    .filter((d) => d.deletedAt === null && d.status === "pending")
-    .sort((a, b) => a.dueDate.localeCompare(b.dueDate))
-    .slice(0, 40)
+    .filter((d) => d.deletedAt === null)
+    .sort((a, b) => {
+      if (a.status !== b.status) return a.status === "pending" ? -1 : 1;
+      return a.dueDate.localeCompare(b.dueDate);
+    })
+    .slice(0, 60)
     .map((d) => ({
       id: d.id,
       courseId: d.courseId,
@@ -366,15 +403,25 @@ export function buildChatSsotContextFromSnapshot(
       kind: d.kind,
       title: d.title,
       dueDateIso: d.dueDate,
+      priority: d.priority,
       status: d.status,
       subtasksDone: d.subtasks.filter((st) => st.done).length,
       subtasksTotal: d.subtasks.length,
+      ...(d.subtasks.length > 0
+        ? {
+            subtasks: d.subtasks.slice(0, 20).map((st) => ({
+              title: st.title,
+              done: st.done,
+            })),
+          }
+        : {}),
     }));
 
   const gradeSimPresets = snapshot.gradePresets
     .filter((g) => g.deletedAt === null)
-    .slice(0, 30)
+    .slice(0, 50)
     .map((g) => ({
+      id: g.id,
       courseId: g.courseId,
       courseName: g.courseName,
       credits: g.credits,
@@ -386,7 +433,7 @@ export function buildChatSsotContextFromSnapshot(
       scoreFinalMock: g.scoreFinalMock,
     }));
 
-  // Pillar 3: Tutoring
+  // Pillar 3: Tutoring (-7d .. +30d + any makeup_pending)
   const studentNameByClass = new Map(
     snapshot.tutoringClasses.map((c) => [c.id, c.studentName]),
   );
@@ -396,11 +443,9 @@ export function buildChatSsotContextFromSnapshot(
       (s) =>
         s.deletedAt === null &&
         (s.status === "makeup_pending" ||
-          (s.status === "scheduled" &&
-            s.dateKey >= todayDateKey &&
-            s.dateKey <= date14dEnd)),
+          (s.dateKey >= datePast7d && s.dateKey <= date30dEnd)),
     )
-    .slice(0, 120)
+    .slice(0, 160)
     .map((s) => ({
       id: s.id,
       classId: s.classId,
@@ -411,6 +456,7 @@ export function buildChatSsotContextFromSnapshot(
       mode: s.mode,
       status: s.status,
       topic: s.topic,
+      ...(s.sessionNote ? { sessionNote: s.sessionNote.slice(0, 400) } : {}),
     }));
 
   const tuitionDueClassIds: string[] = [];
@@ -484,6 +530,7 @@ export function buildChatSsotContextFromSnapshot(
     snippetTechTagsAllowlist: [...CHAT_SNIPPET_TECH_TAGS],
     freeSlots14d,
     scheduleConflicts,
+    ...(snapshot.appSettings ? { appSettings: snapshot.appSettings } : {}),
     routine: {
       timeBlocks7d,
       dailyVitals: {
@@ -493,6 +540,33 @@ export function buildChatSsotContextFromSnapshot(
         workoutDone: snapshot.vitalsToday.workoutDone,
         focusMinutes: snapshot.vitalsToday.focusMinutes,
         streakDays: snapshot.vitalsToday.streakDays,
+        ...(snapshot.vitalsToday.drinkLogs &&
+        snapshot.vitalsToday.drinkLogs.length > 0
+          ? {
+              recentDrinkLogs: snapshot.vitalsToday.drinkLogs
+                .slice(0, 15)
+                .map((l) => ({
+                  id: l.id,
+                  timeHm: l.timeHm,
+                  drinkType: l.drinkType,
+                  volumeMl: l.volumeMl,
+                })),
+            }
+          : {}),
+        ...(snapshot.vitalsToday.workoutLogs &&
+        snapshot.vitalsToday.workoutLogs.length > 0
+          ? {
+              recentWorkoutLogs: snapshot.vitalsToday.workoutLogs
+                .slice(0, 10)
+                .map((w) => ({
+                  id: w.id,
+                  activityType: w.activityType,
+                  durationMin: w.durationMin,
+                  intensity: w.intensity,
+                  ...(w.note ? { note: w.note.slice(0, 200) } : {}),
+                })),
+            }
+          : {}),
       },
       pomodoro: snapshot.pomodoro,
     },
@@ -531,6 +605,19 @@ export async function loadLiveChatDataSnapshot(
     ]);
 
   const pomo = usePomodoroStore.getState();
+  const dev = useDeviceSettingsStore.getState();
+  let storedTheme: "dark" | "light" | "system" = "dark";
+  try {
+    const rawTheme =
+      typeof window !== "undefined"
+        ? window.localStorage.getItem(THEME_STORAGE_KEY)
+        : null;
+    if (rawTheme === "dark" || rawTheme === "light" || rawTheme === "system") {
+      storedTheme = rawTheme;
+    }
+  } catch {
+    // ignore
+  }
 
   return {
     todayDateKey,
@@ -552,5 +639,14 @@ export async function loadLiveChatDataSnapshot(
     snippets: codelabData.snippets,
     skillTracks: codelabData.skillTracks,
     readingLinks: codelabData.readingLinks,
+    appSettings: {
+      theme: storedTheme,
+      waterGoalMl: dev.waterGoalMl,
+      sleepGoalHours: dev.sleepGoalHours,
+      workoutGoalDays: dev.workoutGoalDays,
+      weightKg: dev.weightKg,
+      privacyMode: dev.privacyMode,
+      displayName: dev.displayName,
+    },
   };
 }

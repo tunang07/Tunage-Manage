@@ -1,7 +1,12 @@
+import {
+  CHAT_HYBRID_AUTO_MAX_ACTIONS,
+  isConfirmationRequiredAction,
+} from "../../../shared/contracts";
 import type { ChatProposedAction } from "../../../shared/contracts";
 import type {
   AcademicDeadlineRecord,
   CourseScheduleRecord,
+  GradeSimPresetRecord,
   SnippetBugRecord,
   TimeBlockRecord,
   TutoringClassRecord,
@@ -11,10 +16,15 @@ import { extractDateKeyFromIsoVN, parseHmToMinutes } from "@/lib/date-vn";
 import { createSafeId } from "@/lib/safe-id";
 
 /* ============================================================================
- * Tanage TA-Bot — Cross-Check Deduplication Engine (`action-dedupe.ts`)
- * Cross-checks AI / Fast-Path proposed actions against existing Dexie records.
- * Any suspected duplicate is flagged with `suspectedDuplicate: true` AND
- * automatically unchecked (`selected: false`) to prevent accidental double-saves.
+ * Tanage TA-Bot — Cross-Check Deduplication & Hybrid Auto-Execution Classifier
+ *
+ * - Cross-checks proposed actions against existing Dexie records.
+ * - Suspected duplicates are flagged (`suspectedDuplicate: true`) and auto-unchecked.
+ * - Hybrid Policy (`classifyHybridExecutionBatch`):
+ *   - Batch > 5 items -> ALL require 1-tap review/approval.
+ *   - Batch <= 5 items -> Safe Add/Edit/Utility (not duplicate, not delete/tuition)
+ *     auto-execute immediately with 1-tap Undo; Delete, Tuition Collection, and
+ *     suspected duplicates stay pending explicit user confirmation.
  * ========================================================================== */
 
 export interface ChatActionDraft {
@@ -24,6 +34,8 @@ export interface ChatActionDraft {
   readonly suspectedDuplicate: boolean;
   readonly duplicateReason: string | null;
   readonly saved: boolean;
+  readonly autoExecuted?: boolean;
+  readonly requiresConfirmation?: boolean;
 }
 
 export interface DedupeReferenceData {
@@ -51,6 +63,10 @@ export interface DedupeReferenceData {
     TutoringClassRecord,
     "id" | "studentName" | "subject" | "deletedAt"
   >[];
+  readonly gradePresets?: readonly Pick<
+    GradeSimPresetRecord,
+    "id" | "courseId" | "courseName" | "deletedAt"
+  >[];
 }
 
 function normalizeComparableText(raw: string): string {
@@ -70,7 +86,11 @@ function textsLookSimilar(a: string, b: string): boolean {
   const nb = normalizeComparableText(b);
   if (!na || !nb) return false;
   if (na === nb) return true;
-  if (na.length >= 4 && nb.length >= 4 && (na.includes(nb) || nb.includes(na))) {
+  if (
+    na.length >= 4 &&
+    nb.length >= 4 &&
+    (na.includes(nb) || nb.includes(na))
+  ) {
     return true;
   }
   const tokensA = new Set(na.split(" ").filter((t) => t.length >= 2));
@@ -87,7 +107,10 @@ function textsLookSimilar(a: string, b: string): boolean {
 export function detectDuplicateAction(
   action: ChatProposedAction,
   ref: DedupeReferenceData,
-): { readonly suspectedDuplicate: boolean; readonly duplicateReason: string | null } {
+): {
+  readonly suspectedDuplicate: boolean;
+  readonly duplicateReason: string | null;
+} {
   switch (action.type) {
     case "create_time_block": {
       const targetStart = parseHmToMinutes(action.startTimeHm);
@@ -180,7 +203,10 @@ export function detectDuplicateAction(
       const trimmedCode = action.code.trim();
       const found = ref.snippets.find((sn) => {
         if (sn.deletedAt !== null) return false;
-        if (sn.techTag === action.techTag && textsLookSimilar(sn.title, action.title)) {
+        if (
+          sn.techTag === action.techTag &&
+          textsLookSimilar(sn.title, action.title)
+        ) {
           return true;
         }
         return trimmedCode.length >= 20 && sn.code.trim() === trimmedCode;
@@ -195,7 +221,6 @@ export function detectDuplicateAction(
     }
 
     case "upsert_academic_course": {
-      // Explicit update of an existing courseId is intentional, NOT a duplicate
       if (action.courseId) {
         return { suspectedDuplicate: false, duplicateReason: null };
       }
@@ -221,9 +246,6 @@ export function detectDuplicateAction(
       return { suspectedDuplicate: false, duplicateReason: null };
     }
 
-    case "delete_academic_course":
-      return { suspectedDuplicate: false, duplicateReason: null };
-
     case "create_tutoring_class": {
       const found = (ref.tutoringClasses ?? []).find((cls) => {
         if (cls.deletedAt !== null) return false;
@@ -240,12 +262,53 @@ export function detectDuplicateAction(
       }
       return { suspectedDuplicate: false, duplicateReason: null };
     }
+
+    case "upsert_grade_preset": {
+      if (action.presetId || action.courseId) {
+        return { suspectedDuplicate: false, duplicateReason: null };
+      }
+      const found = (ref.gradePresets ?? []).find(
+        (g) => g.deletedAt === null && textsLookSimilar(g.courseName, action.courseName),
+      );
+      if (found) {
+        return {
+          suspectedDuplicate: true,
+          duplicateReason: `Đã có môn "${found.courseName}" trong Nhẩm GPA.`,
+        };
+      }
+      return { suspectedDuplicate: false, duplicateReason: null };
+    }
+
+    // Explicit updates, deletes, check-ins, health logs & app utilities are intentional
+    case "update_time_block":
+    case "delete_time_block":
+    case "delete_academic_course":
+    case "record_course_attendance":
+    case "update_academic_deadline":
+    case "delete_academic_deadline":
+    case "delete_grade_preset":
+    case "update_tutoring_class":
+    case "delete_tutoring_class":
+    case "update_tutoring_session":
+    case "complete_tutoring_session":
+    case "delete_tutoring_session":
+    case "collect_tutoring_tuition":
+    case "save_tutoring_lesson_log":
+    case "delete_tutoring_lesson_log":
+    case "log_hydration":
+    case "log_sleep":
+    case "log_workout":
+    case "delete_health_log":
+    case "control_pomodoro":
+    case "update_app_settings":
+    case "navigate_app":
+      return { suspectedDuplicate: false, duplicateReason: null };
   }
 }
 
 /**
  * Converts validated `ChatProposedAction[]` into UI draft cards with deduplication
- * annotations. Suspected duplicates are automatically unchecked (`selected: false`).
+ * & Hybrid confirmation annotations.
  */
 export function buildProposalDraftsWithDedupe(
   actions: readonly ChatProposedAction[],
@@ -253,6 +316,7 @@ export function buildProposalDraftsWithDedupe(
 ): ChatActionDraft[] {
   return actions.map((action) => {
     const dedupe = detectDuplicateAction(action, ref);
+    const requiresConfirmation = isConfirmationRequiredAction(action);
     return {
       draftId: createSafeId("draft"),
       action,
@@ -260,6 +324,59 @@ export function buildProposalDraftsWithDedupe(
       suspectedDuplicate: dedupe.suspectedDuplicate,
       duplicateReason: dedupe.duplicateReason,
       saved: false,
+      autoExecuted: false,
+      requiresConfirmation,
     };
   });
+}
+
+export interface HybridBatchClassification {
+  readonly autoExecuteDrafts: readonly ChatActionDraft[];
+  readonly confirmDrafts: readonly ChatActionDraft[];
+  readonly heldForLargeBatch: boolean;
+}
+
+/**
+ * Classifies drafts under the Hybrid Auto-Execution Policy:
+ * - If total drafts > `CHAT_HYBRID_AUTO_MAX_ACTIONS` (5), hold ALL for 1-tap review.
+ * - Otherwise, auto-execute safe non-duplicate Adds/Edits/Utilities immediately,
+ *   and hold Deletes, Tuition Collections, and suspected duplicates for explicit confirmation.
+ */
+export function classifyHybridExecutionBatch(
+  drafts: readonly ChatActionDraft[],
+): HybridBatchClassification {
+  if (drafts.length === 0) {
+    return {
+      autoExecuteDrafts: [],
+      confirmDrafts: [],
+      heldForLargeBatch: false,
+    };
+  }
+
+  if (drafts.length > CHAT_HYBRID_AUTO_MAX_ACTIONS) {
+    return {
+      autoExecuteDrafts: [],
+      confirmDrafts: drafts,
+      heldForLargeBatch: true,
+    };
+  }
+
+  const autoExecuteDrafts: ChatActionDraft[] = [];
+  const confirmDrafts: ChatActionDraft[] = [];
+
+  for (const draft of drafts) {
+    const mustConfirm =
+      draft.requiresConfirmation ?? isConfirmationRequiredAction(draft.action);
+    if (mustConfirm || draft.suspectedDuplicate) {
+      confirmDrafts.push(draft);
+    } else {
+      autoExecuteDrafts.push(draft);
+    }
+  }
+
+  return {
+    autoExecuteDrafts,
+    confirmDrafts,
+    heldForLargeBatch: false,
+  };
 }

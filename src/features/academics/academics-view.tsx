@@ -594,7 +594,7 @@ export function AcademicsView() {
                     key={course.id}
                     className={cn(
                       "tanage-glass-card space-y-3 rounded-3xl p-4",
-                      isDanger && "border-alert-coral/50",
+                      isDanger ? "tanage-tint-coral" : "tanage-tint-sky",
                     )}
                   >
                     <button
@@ -786,7 +786,11 @@ export function AcademicsView() {
                     <article
                       className={cn(
                         "tanage-glass-card flex items-start gap-3 rounded-3xl p-3.5",
-                        isCompleted && "opacity-70",
+                        isCompleted
+                          ? "tanage-tint-emerald opacity-75"
+                          : dl.kind === "exam"
+                            ? "tanage-tint-coral"
+                            : "tanage-tint-amber",
                       )}
                     >
                       <button
@@ -886,7 +890,7 @@ export function AcademicsView() {
       {subTab === "gpa" && (
         <div className="space-y-3.5">
           {/* Semester GPA Summary Banner */}
-          <div className="tanage-glass-card flex items-center justify-between gap-3 rounded-3xl p-4">
+          <div className="tanage-glass-card tanage-tint-gold flex items-center justify-between gap-3 rounded-3xl p-4">
             <div>
               <p className="flex items-center gap-1.5 text-[12px] font-bold text-text-muted">
                 <Calculator className="h-4 w-4 text-primary dark:text-accent-lime" />
@@ -954,7 +958,7 @@ export function AcademicsView() {
               </div>
 
               {/* Compact 2-Column Numeric Inputs Card */}
-              <section className="tanage-glass-card space-y-3.5 rounded-3xl p-4">
+              <section className="tanage-glass-card tanage-tint-indigo space-y-3.5 rounded-3xl p-4">
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0 flex-1">
                     <h3 className="text-[15px] leading-snug font-bold text-text-main break-words">
@@ -1193,7 +1197,7 @@ export function AcademicsView() {
               </section>
 
               {/* Compact 1-Card 4-Row Target Table */}
-              <section className="tanage-glass-card rounded-3xl p-4">
+              <section className="tanage-glass-card tanage-tint-emerald rounded-3xl p-4">
                 <p className="mb-2.5 text-[13px] font-bold text-text-muted">
                   Điểm thi Cuối kỳ cần đạt
                 </p>

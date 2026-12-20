@@ -743,13 +743,28 @@ export function ScheduleView({
                         }
                       };
 
+                      const cardTintClass =
+                        entry.kind === "course"
+                          ? "tanage-glass-card tanage-tint-sky"
+                          : entry.kind === "tutoring"
+                            ? entry.raw.status === "makeup_pending"
+                              ? "tanage-glass-card tanage-tint-coral"
+                              : "tanage-glass-card tanage-tint-emerald"
+                            : entry.kind === "tutoringProjected"
+                              ? "border border-dashed border-emerald-400/35 bg-emerald-500/8"
+                              : entry.raw.category === "study"
+                                ? "tanage-glass-card tanage-tint-indigo"
+                                : entry.raw.category === "code"
+                                  ? "tanage-glass-card tanage-tint-violet"
+                                  : entry.raw.category === "tutoring"
+                                    ? "tanage-glass-card tanage-tint-emerald"
+                                    : "tanage-glass-card tanage-tint-teal";
+
                       const card = (
                         <article
                           className={cn(
                             "relative flex items-stretch gap-3 overflow-hidden rounded-3xl p-3.5 transition-opacity",
-                            entry.kind === "tutoringProjected"
-                              ? "border border-dashed border-border-glass bg-surface-subtle/35"
-                              : "tanage-glass-card",
+                            cardTintClass,
                             entry.completed && "opacity-70",
                           )}
                         >
@@ -862,7 +877,9 @@ export function ScheduleView({
                 key={dateKey}
                 className={cn(
                   "tanage-glass-card rounded-3xl p-3.5",
-                  isToday && "border-primary/45 dark:border-accent-lime/45",
+                  isToday
+                    ? "tanage-tint-teal"
+                    : entries.length > 0 && "tanage-tint-emerald",
                 )}
               >
                 <div className="flex items-center justify-between gap-2">
