@@ -15,16 +15,21 @@ import {
   Moon,
   Palette,
   RefreshCw,
+  ShieldCheck,
   Sun,
   Vibrate,
 } from "lucide-react";
 import { toast } from "sonner";
 import { grantFilePickerGrace } from "@/auth/appLock";
-import { useCloudAuth } from "@/auth/cloud-auth";
+import { cloudAuth, useCloudAuth } from "@/auth/cloud-auth";
 import { useShellPortal } from "@/app/shell/shell-portal-context";
-import { AdminDiamondBadge } from "@/features/auth-ui/AdminDiamondBadge";
+import {
+  AdminDiamondBadge,
+  AdminRolePill,
+} from "@/features/auth-ui/AdminDiamondBadge";
 import { useOptionalAppLock } from "@/features/auth-ui/AppLockGuard";
 import { SecuritySettingsSheet } from "@/features/auth-ui/SecuritySettingsSheet";
+import { AdminMembersPanel } from "@/features/profile/AdminMembersPanel";
 import { ProfileSettingsPanel } from "@/features/profile/ProfileSettingsPanel";
 import { NotificationSettingsPanel } from "@/features/push-ui/notification-settings-panel";
 import { useOverlayBackBridge } from "@/hooks/use-overlay-back-bridge";
@@ -65,6 +70,7 @@ const THEME_OPTIONS: readonly {
 
 const SECTION_TITLES: Record<SettingsSectionId, string> = {
   profile: "Hồ sơ",
+  members: "Duyệt thành viên",
   appearance: "Giao diện",
   notifications: "Thông báo",
   security: "Bảo mật",
@@ -135,7 +141,11 @@ function SettingsRow({
 }
 
 function getDisplayInitials(name: string): string {
-  const parts = name.trim().split(/\s+/).filter(Boolean);
+  const withoutParens = name.replace(/\([^)]*\)/g, " ").trim();
+  const cleaned = (withoutParens || name)
+    .replace(/[^\p{L}\p{N}\s]/gu, " ")
+    .trim();
+  const parts = cleaned.split(/\s+/).filter(Boolean);
   if (parts.length === 0) return "T";
   if (parts.length === 1) return parts[0]!.slice(0, 2).toUpperCase();
   return `${parts[0]![0] ?? ""}${parts[parts.length - 1]![0] ?? ""}`.toUpperCase();
@@ -170,17 +180,28 @@ export function PWASettingsDrawer({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
 
+  const user = auth.user;
+  const shownName = user?.displayName || fallbackName || "Tuấn Anh";
+  const isAdmin = user?.role === "admin";
+  const effectiveSection =
+    activeSection === "members" && !isAdmin ? null : activeSection;
+
   useEffect(() => {
     if (open) {
       registerOverlay(overlayId);
-      setActiveSection(initialSection ?? null);
+      const safeInitial =
+        initialSection === "members" && !isAdmin ? null : (initialSection ?? null);
+      setActiveSection(safeInitial);
+      if (isAdmin) {
+        void cloudAuth.refreshSession();
+      }
       return () => {
         unregisterOverlay(overlayId);
       };
     }
     unregisterOverlay(overlayId);
     return undefined;
-  }, [initialSection, open, overlayId, registerOverlay, unregisterOverlay]);
+  }, [initialSection, isAdmin, open, overlayId, registerOverlay, unregisterOverlay]);
 
   useEffect(() => {
     scrollContainerRef.current?.scrollTo({ top: 0 });
@@ -254,9 +275,6 @@ export function PWASettingsDrawer({
     }
   };
 
-  const user = auth.user;
-  const shownName = user?.displayName || fallbackName || "Tuấn Anh";
-  const isAdmin = user?.role === "admin";
   const themeLabel =
     THEME_OPTIONS.find((t) => t.id === preference)?.label ?? "Tự động";
   const buildSha = getClientBuildSha();
@@ -280,7 +298,7 @@ export function PWASettingsDrawer({
             role="dialog"
             aria-modal="true"
             aria-label={
-              activeSection ? SECTION_TITLES[activeSection] : "Cài đặt"
+              effectiveSection ? SECTION_TITLES[effectiveSection] : "Cài đặt"
             }
             className="tanage-ambient-canvas flex h-[100dvh] w-full max-w-[430px] flex-col overflow-hidden text-text-main shadow-2xl"
           >
@@ -289,7 +307,7 @@ export function PWASettingsDrawer({
             {/* Sticky Top Bar */}
             <header className="tanage-glass-chrome tanage-chrome flex h-13 shrink-0 items-center justify-between gap-2 border-b border-border-glass px-3">
               <div className="flex min-w-0 flex-1 items-center">
-                {activeSection !== null ? (
+                {effectiveSection !== null ? (
                   <button
                     type="button"
                     onClick={handleBackAction}
@@ -305,9 +323,9 @@ export function PWASettingsDrawer({
                 )}
               </div>
 
-              {activeSection !== null && (
+              {effectiveSection !== null && (
                 <h2 className="truncate text-[15px] font-extrabold text-text-main">
-                  {SECTION_TITLES[activeSection]}
+                  {SECTION_TITLES[effectiveSection]}
                 </h2>
               )}
 
@@ -336,11 +354,12 @@ export function PWASettingsDrawer({
               ref={scrollContainerRef}
               className="tanage-scroll-region min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4"
             >
-              {activeSection === null ? (
+              {effectiveSection === null ? (
                 <div className="space-y-5 pb-6">
                   {/* Top Profile Card -> Profile Sub-page */}
                   <button
                     type="button"
+                    data-testid="settings-profile-card"
                     onClick={() => {
                       haptics.tick();
                       setActiveSection("profile");
@@ -355,11 +374,12 @@ export function PWASettingsDrawer({
                         <p className="truncate text-[16px] font-extrabold text-text-main">
                           {shownName}
                         </p>
-                        {isAdmin && <AdminDiamondBadge size={15} />}
+                        {isAdmin && <AdminDiamondBadge size={16} />}
                       </div>
                       <p className="truncate text-[12.5px] text-text-muted">
                         {user?.email ?? "Hồ sơ cá nhân"}
                       </p>
+                      {isAdmin && <AdminRolePill className="mt-1" />}
                     </div>
                     <div className="flex shrink-0 items-center gap-1.5">
                       {isAdmin && auth.pendingUsersCount > 0 && (
@@ -370,6 +390,59 @@ export function PWASettingsDrawer({
                       <ChevronRight className="h-4 w-4 text-text-muted/65" />
                     </div>
                   </button>
+
+                  {/* Admin-only Governance Section */}
+                  {isAdmin && (
+                    <div className="space-y-1.5" data-testid="settings-admin-section">
+                      <p className="px-1.5 text-[11px] font-bold tracking-wider text-text-muted uppercase">
+                        Quản trị
+                      </p>
+                      <div className="tanage-glass-card tanage-tint-teal overflow-hidden rounded-2xl">
+                        <button
+                          type="button"
+                          data-testid="settings-admin-members-row"
+                          onClick={() => {
+                            haptics.tick();
+                            setActiveSection("members");
+                          }}
+                          className="tanage-chrome flex min-h-[56px] w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left transition-colors active:bg-surface-subtle/80"
+                        >
+                          <div className="flex min-w-0 flex-1 items-center gap-3">
+                            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-sky-500/15 text-sky-400">
+                              <ShieldCheck className="h-4 w-4" />
+                            </span>
+                            <div className="min-w-0">
+                              <span className="block truncate text-[15px] font-semibold text-text-main">
+                                Duyệt thành viên
+                              </span>
+                              <span className="block truncate text-[11.5px] text-text-muted">
+                                Phê duyệt, thu hồi &amp; thêm mới
+                              </span>
+                            </div>
+                          </div>
+
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            {auth.pendingUsersCount > 0 ? (
+                              <span
+                                data-testid="settings-admin-pending-badge"
+                                className="tanage-tabular rounded-full bg-alert-coral px-2.5 py-0.5 text-[11.5px] font-extrabold text-white shadow-xs"
+                              >
+                                {auth.pendingUsersCount} chờ
+                              </span>
+                            ) : (
+                              <span className="text-[12.5px] font-medium text-text-muted">
+                                Quản lý
+                              </span>
+                            )}
+                            <ChevronRight
+                              className="h-4 w-4 text-text-muted/65"
+                              aria-hidden="true"
+                            />
+                          </div>
+                        </button>
+                      </div>
+                    </div>
+                  )}
 
                   {/* Group 1: Experience */}
                   <div className="space-y-1.5">
@@ -431,9 +504,16 @@ export function PWASettingsDrawer({
                     </div>
                   </div>
                 </div>
-              ) : activeSection === "profile" ? (
-                <ProfileSettingsPanel onCloseParentDrawer={handleCloseAll} />
-              ) : activeSection === "appearance" ? (
+              ) : effectiveSection === "profile" ? (
+                <ProfileSettingsPanel
+                  onCloseParentDrawer={handleCloseAll}
+                  onOpenMembersManager={
+                    isAdmin ? () => setActiveSection("members") : undefined
+                  }
+                />
+              ) : effectiveSection === "members" ? (
+                <AdminMembersPanel />
+              ) : effectiveSection === "appearance" ? (
                 <div className="space-y-4">
                   <div className="grid grid-cols-3 gap-2">
                     {THEME_OPTIONS.map(({ id, label, Icon }) => {
@@ -494,14 +574,14 @@ export function PWASettingsDrawer({
                     </span>
                   </button>
                 </div>
-              ) : activeSection === "notifications" ? (
+              ) : effectiveSection === "notifications" ? (
                 <NotificationSettingsPanel
-                  active={open && activeSection === "notifications"}
+                  active={open && effectiveSection === "notifications"}
                   onOpenIOSGuide={onOpenIOSGuide}
                 />
-              ) : activeSection === "security" ? (
+              ) : effectiveSection === "security" ? (
                 <SecuritySettingsSheet onCloseParentDrawer={handleCloseAll} />
-              ) : activeSection === "backup" ? (
+              ) : effectiveSection === "backup" ? (
                 <div className="space-y-3">
                   <button
                     type="button"

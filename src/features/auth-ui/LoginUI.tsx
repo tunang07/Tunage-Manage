@@ -63,6 +63,42 @@ export function LoginUI({
     }
   }, [auth.user?.email, email]);
 
+  // Auto-poll approval status every 5s (and on visibility return) while awaiting Admin approval
+  useEffect(() => {
+    if (auth.phase !== "pending_approval") return undefined;
+
+    let stopped = false;
+    const poll = async () => {
+      if (stopped || document.visibilityState !== "visible") return;
+      const next = await cloudAuth.refreshSession();
+      if (stopped) return;
+      if (next.phase === "authenticated" && next.user) {
+        haptics.success();
+        toast.success("Tài khoản đã được Admin duyệt!");
+        onUnlockSuccess(next.user);
+      } else if (next.phase === "revoked") {
+        haptics.warning();
+        toast.error("Yêu cầu tạo tài khoản không được duyệt hoặc đã bị thu hồi.");
+      }
+    };
+
+    const intervalId = window.setInterval(() => {
+      void poll();
+    }, 5_000);
+    const onVisChange = () => {
+      if (document.visibilityState === "visible") {
+        void poll();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisChange);
+
+    return () => {
+      stopped = true;
+      window.clearInterval(intervalId);
+      document.removeEventListener("visibilitychange", onVisChange);
+    };
+  }, [auth.phase, onUnlockSuccess]);
+
   const handleToggleLamp = useCallback(() => {
     setIsLampLit((prev) => !prev);
   }, []);
@@ -186,10 +222,13 @@ export function LoginUI({
       const next = await cloudAuth.refreshSession();
       if (next.phase === "authenticated" && next.user) {
         haptics.success();
-        toast.success("Tài khoản đã được duyệt");
+        toast.success("Tài khoản đã được Admin duyệt!");
         onUnlockSuccess(next.user);
       } else if (next.phase === "pending_approval") {
         toast.info("Tài khoản vẫn đang chờ Admin duyệt");
+      } else if (next.phase === "revoked") {
+        haptics.warning();
+        toast.error("Yêu cầu tạo tài khoản không được duyệt hoặc đã bị thu hồi.");
       }
     } finally {
       setCheckingStatus(false);
@@ -220,6 +259,10 @@ export function LoginUI({
               </h1>
               <p className="mt-1.5 text-[13px] leading-relaxed text-text-muted">
                 Tài khoản <strong className="text-text-main">{auth.user.email}</strong> đã được tạo. Bạn có thể sử dụng ngay sau khi Admin phê duyệt.
+              </p>
+              <p className="mt-2 inline-flex items-center gap-1.5 rounded-full bg-surface-subtle px-2.5 py-1 text-[11px] font-medium text-text-muted">
+                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-accent-lime" />
+                Tự động kiểm tra trạng thái duyệt...
               </p>
             </div>
 
@@ -264,10 +307,10 @@ export function LoginUI({
             </div>
             <div>
               <h1 className="text-[18px] font-extrabold text-text-main">
-                Tài khoản đã bị thu hồi
+                Chưa được duyệt hoặc đã thu hồi
               </h1>
-              <p className="mt-1.5 text-[13px] text-text-muted">
-                Liên hệ Admin nếu bạn cần cấp lại quyền truy cập.
+              <p className="mt-1.5 text-[13px] leading-relaxed text-text-muted">
+                Yêu cầu tham gia chưa được phê duyệt hoặc tài khoản đã bị thu hồi quyền truy cập. Liên hệ Admin nếu bạn cần cấp lại quyền.
               </p>
             </div>
             <button

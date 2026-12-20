@@ -1,27 +1,38 @@
 import { useCallback, useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import {
+  AlertCircle,
   Check,
+  ChevronRight,
   Loader2,
   LogOut,
   RefreshCw,
+  ShieldCheck,
   UserCheck,
   UserX,
 } from "lucide-react";
 import { toast } from "sonner";
 import { cloudAuth, useCloudAuth } from "@/auth/cloud-auth";
 import type { CloudUserProfile } from "@/auth/cloud-auth";
-import { AdminDiamondBadge } from "@/features/auth-ui/AdminDiamondBadge";
+import {
+  AdminDiamondBadge,
+  AdminRolePill,
+} from "@/features/auth-ui/AdminDiamondBadge";
 import { useOptionalAppLock } from "@/features/auth-ui/AppLockGuard";
 import { dismissVirtualKeyboard } from "@/hooks/use-visual-viewport-keyboard";
 import { haptics } from "@/lib/haptics";
 
 export interface ProfileSettingsPanelProps {
   readonly onCloseParentDrawer?: () => void;
+  readonly onOpenMembersManager?: () => void;
 }
 
 function getInitials(name: string): string {
-  const parts = name.trim().split(/\s+/).filter(Boolean);
+  const withoutParens = name.replace(/\([^)]*\)/g, " ").trim();
+  const cleaned = (withoutParens || name)
+    .replace(/[^\p{L}\p{N}\s]/gu, " ")
+    .trim();
+  const parts = cleaned.split(/\s+/).filter(Boolean);
   if (parts.length === 0) return "T";
   if (parts.length === 1) return parts[0]!.slice(0, 2).toUpperCase();
   return `${parts[0]![0] ?? ""}${parts[parts.length - 1]![0] ?? ""}`.toUpperCase();
@@ -29,6 +40,7 @@ function getInitials(name: string): string {
 
 export function ProfileSettingsPanel({
   onCloseParentDrawer,
+  onOpenMembersManager,
 }: ProfileSettingsPanelProps) {
   const auth = useCloudAuth();
   const appLock = useOptionalAppLock();
@@ -52,6 +64,7 @@ export function ProfileSettingsPanel({
   // Admin-only member management state
   const [members, setMembers] = useState<readonly CloudUserProfile[]>([]);
   const [loadingMembers, setLoadingMembers] = useState(false);
+  const [membersLoadError, setMembersLoadError] = useState<string | null>(null);
   const [busyUserId, setBusyUserId] = useState<string | null>(null);
   const [signingOut, setSigningOut] = useState(false);
 
@@ -71,9 +84,14 @@ export function ProfileSettingsPanel({
   const loadMembers = useCallback(async () => {
     if (!isAdmin) return;
     setLoadingMembers(true);
+    setMembersLoadError(null);
     try {
-      const list = await cloudAuth.listAdminUsers();
-      setMembers(list);
+      const res = await cloudAuth.fetchAdminUsers();
+      if (res.ok && res.data) {
+        setMembers(res.data);
+      } else {
+        setMembersLoadError(res.message);
+      }
     } finally {
       setLoadingMembers(false);
     }
@@ -83,7 +101,7 @@ export function ProfileSettingsPanel({
     if (isAdmin) {
       void loadMembers();
     }
-  }, [isAdmin, loadMembers]);
+  }, [isAdmin, loadMembers, auth.pendingUsersCount]);
 
   const parsedWeight = Math.max(
     30,
@@ -187,9 +205,12 @@ export function ProfileSettingsPanel({
     "w-full rounded-xl border border-border-glass bg-canvas px-3 py-2.5 text-[16px] text-text-main focus:border-accent-lime focus:outline-none";
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4 pb-6">
       {/* Identity Card */}
-      <section className="flex items-center gap-3.5 rounded-2xl border border-border-glass bg-surface-subtle/50 p-4">
+      <section
+        data-testid="profile-identity-card"
+        className="flex items-center gap-3.5 rounded-2xl border border-border-glass bg-surface-subtle/50 p-4"
+      >
         <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-primary text-[18px] font-extrabold text-primary-foreground">
           {getInitials(user.displayName)}
         </div>
@@ -198,11 +219,143 @@ export function ProfileSettingsPanel({
             <h2 className="truncate text-[17px] font-extrabold text-text-main">
               {user.displayName}
             </h2>
-            {isAdmin && <AdminDiamondBadge size={16} />}
+            {isAdmin && <AdminDiamondBadge size={17} />}
           </div>
           <p className="truncate text-[12.5px] text-text-muted">{user.email}</p>
+          {isAdmin && <AdminRolePill className="mt-1.5" />}
         </div>
       </section>
+
+      {/* Admin-only Quick Approval Banner right at the top of Profile */}
+      {isAdmin && (
+        <section
+          data-testid="profile-admin-approval-card"
+          className={
+            pendingMembers.length > 0
+              ? "space-y-3 rounded-2xl border border-highlight-gold/45 bg-highlight-gold/10 p-4"
+              : "space-y-2.5 rounded-2xl border border-border-glass bg-surface-subtle/45 p-3.5"
+          }
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-2">
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-sky-500/15 text-sky-400">
+                <ShieldCheck className="h-4 w-4" />
+              </span>
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <p className="truncate text-[13.5px] font-extrabold text-text-main">
+                    Duyệt thành viên
+                  </p>
+                  {pendingMembers.length > 0 && (
+                    <span className="tanage-tabular rounded-full bg-alert-coral px-2 py-0.5 text-[10.5px] font-extrabold text-white">
+                      {pendingMembers.length} chờ
+                    </span>
+                  )}
+                </div>
+                <p className="truncate text-[11.5px] text-text-muted">
+                  {pendingMembers.length > 0
+                    ? "Có yêu cầu mới đang chờ phê duyệt"
+                    : `${activeMembers.length} thành viên đang hoạt động`}
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              disabled={loadingMembers}
+              onClick={() => {
+                haptics.tick();
+                void loadMembers();
+              }}
+              aria-label="Làm mới yêu cầu duyệt"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-text-muted hover:text-text-main"
+            >
+              <RefreshCw
+                className={
+                  loadingMembers ? "h-3.5 w-3.5 animate-spin" : "h-3.5 w-3.5"
+                }
+              />
+            </button>
+          </div>
+
+          {membersLoadError && (
+            <div
+              role="alert"
+              className="flex items-center justify-between gap-2 rounded-xl border border-alert-coral/35 bg-alert-coral/10 px-3 py-2 text-[12px] text-alert-coral"
+            >
+              <span className="flex items-center gap-1.5 font-medium">
+                <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                {membersLoadError}
+              </span>
+              <button
+                type="button"
+                onClick={() => void loadMembers()}
+                className="shrink-0 font-bold underline"
+              >
+                Thử lại
+              </button>
+            </div>
+          )}
+
+          {pendingMembers.length > 0 && (
+            <div className="space-y-2">
+              {pendingMembers.slice(0, 3).map((m) => (
+                <div
+                  key={m.id}
+                  className="flex items-center justify-between gap-2 rounded-xl border border-highlight-gold/35 bg-surface-solid p-3"
+                >
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-[13.5px] font-bold text-text-main">
+                      {m.displayName}
+                    </p>
+                    <p className="truncate text-[11.5px] text-text-muted">
+                      {m.email}
+                    </p>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={busyUserId === m.id}
+                      onClick={() => void handleApprove(m.id)}
+                      className="tanage-chrome inline-flex min-h-[34px] items-center gap-1 rounded-lg bg-accent-lime px-2.5 text-[12px] font-bold text-accent-lime-foreground active:scale-95 disabled:opacity-50"
+                    >
+                      <UserCheck className="h-3.5 w-3.5" />
+                      <span>Duyệt</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busyUserId === m.id}
+                      onClick={() => void handleRevoke(m.id)}
+                      aria-label={`Từ chối ${m.displayName}`}
+                      className="tanage-chrome flex h-[34px] w-[34px] items-center justify-center rounded-lg border border-border-glass text-alert-coral active:scale-95 disabled:opacity-50"
+                    >
+                      <UserX className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {onOpenMembersManager && (
+            <button
+              type="button"
+              onClick={() => {
+                haptics.tick();
+                onOpenMembersManager();
+              }}
+              className="tanage-chrome flex min-h-[40px] w-full items-center justify-between rounded-xl border border-border-glass bg-surface-solid px-3 text-[12.5px] font-bold text-text-main active:scale-98"
+            >
+              <span>
+                {pendingMembers.length > 3
+                  ? `Xem tất cả ${pendingMembers.length} yêu cầu & quản lý thành viên`
+                  : "Quản lý toàn bộ thành viên & thêm mới"}
+              </span>
+              <ChevronRight className="h-4 w-4 text-text-muted" />
+            </button>
+          )}
+        </section>
+      )}
 
       {/* Student Profile & Health Goals Form */}
       <form
@@ -334,98 +487,6 @@ export function ProfileSettingsPanel({
           <span>Lưu hồ sơ</span>
         </button>
       </form>
-
-      {/* Admin-only Member Approval Section */}
-      {isAdmin && (
-        <section className="space-y-2.5 rounded-2xl border border-border-glass bg-surface-subtle/45 p-4">
-          <div className="flex items-center justify-between gap-2">
-            <p className="text-[11px] font-bold tracking-wider text-text-muted uppercase">
-              Duyệt thành viên ({pendingMembers.length} chờ)
-            </p>
-            <button
-              type="button"
-              disabled={loadingMembers}
-              onClick={() => void loadMembers()}
-              aria-label="Làm mới danh sách"
-              className="flex h-8 w-8 items-center justify-center rounded-lg text-text-muted hover:text-text-main"
-            >
-              <RefreshCw
-                className={
-                  loadingMembers ? "h-3.5 w-3.5 animate-spin" : "h-3.5 w-3.5"
-                }
-              />
-            </button>
-          </div>
-
-          {pendingMembers.length === 0 && activeMembers.length === 0 ? (
-            <p className="text-[12.5px] text-text-muted">
-              Chưa có yêu cầu đăng ký nào.
-            </p>
-          ) : (
-            <div className="space-y-2">
-              {pendingMembers.map((m) => (
-                <div
-                  key={m.id}
-                  className="flex items-center justify-between gap-2 rounded-xl border border-highlight-gold/35 bg-surface-solid p-3"
-                >
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-[13.5px] font-bold text-text-main">
-                      {m.displayName}
-                    </p>
-                    <p className="truncate text-[11.5px] text-text-muted">
-                      {m.email}
-                    </p>
-                  </div>
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    <button
-                      type="button"
-                      disabled={busyUserId === m.id}
-                      onClick={() => void handleApprove(m.id)}
-                      className="tanage-chrome inline-flex min-h-[34px] items-center gap-1 rounded-lg bg-accent-lime px-2.5 text-[12px] font-bold text-accent-lime-foreground active:scale-95 disabled:opacity-50"
-                    >
-                      <UserCheck className="h-3.5 w-3.5" />
-                      <span>Duyệt</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busyUserId === m.id}
-                      onClick={() => void handleRevoke(m.id)}
-                      aria-label="Từ chối"
-                      className="tanage-chrome flex h-[34px] w-[34px] items-center justify-center rounded-lg border border-border-glass text-alert-coral active:scale-95 disabled:opacity-50"
-                    >
-                      <UserX className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                </div>
-              ))}
-
-              {activeMembers.map((m) => (
-                <div
-                  key={m.id}
-                  className="flex items-center justify-between gap-2 rounded-xl border border-border-glass/70 bg-surface-solid px-3 py-2.5"
-                >
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-[13px] font-semibold text-text-main">
-                      {m.displayName}
-                    </p>
-                    <p className="truncate text-[11.5px] text-text-muted">
-                      {m.email}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={busyUserId === m.id}
-                    onClick={() => void handleRevoke(m.id)}
-                    className="tanage-chrome min-h-[32px] shrink-0 rounded-lg border border-alert-coral/35 px-2.5 text-[11.5px] font-semibold text-alert-coral active:scale-95 disabled:opacity-50"
-                  >
-                    Thu hồi
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
-      )}
 
       <button
         type="button"

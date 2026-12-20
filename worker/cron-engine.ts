@@ -281,7 +281,7 @@ export async function notifyAdminsOfPendingRegistration(
     {
       title: `Duyệt thành viên mới · ${vn.timeHm}`,
       body: `${newUser.displayName} (${newUser.email}) vừa đăng ký tài khoản Tanage đang chờ bạn duyệt.`,
-      targetPath: "/?tab=routine&open=profile",
+      targetPath: "/?tab=routine&open=members",
       kind: "admin_approval",
       tag: `admin-approval-${newUser.id}`,
       entityId: newUser.id,

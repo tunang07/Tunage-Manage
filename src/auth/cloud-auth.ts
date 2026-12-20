@@ -123,6 +123,7 @@ function syncProfileToDeviceStore(user: CloudUserProfile | null): void {
 class CloudAuthStore {
   private readonly listeners = new Set<() => void>();
   private bootstrapPromise: Promise<CloudAuthSnapshot> | null = null;
+  private refreshInFlight: Promise<CloudAuthSnapshot> | null = null;
   private state: CloudAuthSnapshot;
 
   constructor() {
@@ -190,53 +191,77 @@ class CloudAuthStore {
       return this.state;
     }
 
-    try {
-      const res = await fetch("/api/auth/session", {
-        method: "GET",
-        credentials: "include",
-        cache: "no-store",
-      });
+    if (this.refreshInFlight) {
+      return this.refreshInFlight;
+    }
 
-      if (!res.ok) {
-        // Keep offline cached approved session if server is temporarily unreachable (5xx)
-        if (res.status >= 500 && this.state.user?.status === "approved") {
-          return this.emit({ offlineCached: true, lastCheckedAt: Date.now() });
+    const work = (async (): Promise<CloudAuthSnapshot> => {
+      try {
+        const res = await fetch("/api/auth/session", {
+          method: "GET",
+          credentials: "include",
+          cache: "no-store",
+        });
+
+        if (!res.ok) {
+          // Keep offline cached approved session if server is temporarily unreachable (5xx)
+          if (res.status >= 500 && this.state.user?.status === "approved") {
+            return this.emit({ offlineCached: true, lastCheckedAt: Date.now() });
+          }
+          return this.applyAuthenticatedUser(null, 0, false);
         }
-        return this.applyAuthenticatedUser(null, 0, false);
-      }
 
-      const data = (await res.json()) as {
-        readonly ok?: boolean;
-        readonly authenticated?: boolean;
-        readonly user?: CloudUserProfile | null;
-        readonly pendingUsersCount?: number;
-      };
+        const data = (await res.json()) as {
+          readonly ok?: boolean;
+          readonly authenticated?: boolean;
+          readonly revoked?: boolean;
+          readonly user?: CloudUserProfile | null;
+          readonly pendingUsersCount?: number;
+        };
 
-      if (!data.authenticated || !data.user) {
-        return this.applyAuthenticatedUser(null, 0, false);
-      }
+        if (data.revoked) {
+          writeCachedUser(null);
+          foregroundSyncEngine.setAuthPaused(true);
+          return this.emit({
+            phase: "revoked",
+            user: null,
+            pendingUsersCount: 0,
+            offlineCached: false,
+            lastCheckedAt: Date.now(),
+          });
+        }
 
-      return this.applyAuthenticatedUser(
-        data.user,
-        Number(data.pendingUsersCount ?? 0) || 0,
-        false,
-      );
-    } catch {
-      // Offline: preserve cached approved session seamlessly
-      if (this.state.user?.status === "approved") {
-        foregroundSyncEngine.setAuthPaused(false);
+        if (!data.authenticated || !data.user) {
+          return this.applyAuthenticatedUser(null, 0, false);
+        }
+
+        return this.applyAuthenticatedUser(
+          data.user,
+          Number(data.pendingUsersCount ?? 0) || 0,
+          false,
+        );
+      } catch {
+        // Offline: preserve cached approved session seamlessly
+        if (this.state.user?.status === "approved") {
+          foregroundSyncEngine.setAuthPaused(false);
+          return this.emit({
+            phase: "authenticated",
+            offlineCached: true,
+            lastCheckedAt: Date.now(),
+          });
+        }
         return this.emit({
-          phase: "authenticated",
+          phase: this.state.user ? derivePhase(this.state.user) : "unauthenticated",
           offlineCached: true,
           lastCheckedAt: Date.now(),
         });
       }
-      return this.emit({
-        phase: this.state.user ? derivePhase(this.state.user) : "unauthenticated",
-        offlineCached: true,
-        lastCheckedAt: Date.now(),
-      });
-    }
+    })().finally(() => {
+      this.refreshInFlight = null;
+    });
+
+    this.refreshInFlight = work;
+    return work;
   }
 
   async login(
@@ -457,29 +482,106 @@ class CloudAuthStore {
     }
   }
 
-  async listAdminUsers(): Promise<readonly CloudUserProfile[]> {
+  async fetchAdminUsers(): Promise<
+    CloudActionResult<readonly CloudUserProfile[]>
+  > {
     try {
       const res = await fetch("/api/admin/users", {
         method: "GET",
         credentials: "include",
         cache: "no-store",
       });
-      if (!res.ok) return [];
-      const body = (await res.json()) as {
+      const body = (await res.json().catch(() => null)) as {
+        readonly ok?: boolean;
         readonly users?: readonly CloudUserProfile[];
-      };
-      const users = Array.isArray(body.users) ? body.users : [];
-      const pending = users.filter((u) => u.status === "pending").length;
-      if (pending !== this.state.pendingUsersCount) {
-        this.emit({ pendingUsersCount: pending });
+        readonly pendingUsersCount?: number;
+        readonly error?: { readonly message?: string };
+      } | null;
+
+      if (!res.ok || !body?.ok) {
+        return {
+          ok: false,
+          status: res.status,
+          message:
+            body?.error?.message ??
+            (res.status === 403
+              ? "Phiên Admin đã hết hạn hoặc không có quyền truy cập."
+              : "Không thể tải danh sách thành viên."),
+        };
       }
-      return users;
+
+      const users = Array.isArray(body.users) ? body.users : [];
+      const pending =
+        typeof body.pendingUsersCount === "number"
+          ? body.pendingUsersCount
+          : users.filter((u) => u.status === "pending").length;
+      if (pending !== this.state.pendingUsersCount) {
+        this.emit({ pendingUsersCount: Math.max(0, pending) });
+      }
+      return {
+        ok: true,
+        status: res.status,
+        data: users,
+        message: "Đã cập nhật danh sách thành viên.",
+      };
     } catch {
-      return [];
+      return {
+        ok: false,
+        message: "Mất kết nối máy chủ. Kiểm tra lại mạng rồi thử làm mới.",
+      };
     }
   }
 
-  async approveMember(userId: string): Promise<CloudActionResult> {
+  async listAdminUsers(): Promise<readonly CloudUserProfile[]> {
+    const res = await this.fetchAdminUsers();
+    return res.ok && res.data ? res.data : [];
+  }
+
+  async createAdminMember(input: {
+    readonly displayName: string;
+    readonly email: string;
+    readonly password: string;
+  }): Promise<CloudActionResult<CloudUserProfile>> {
+    try {
+      const res = await fetch("/api/admin/users", {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          displayName: input.displayName.trim(),
+          email: input.email.trim().toLowerCase(),
+          password: input.password,
+        }),
+      });
+      const body = (await res.json().catch(() => null)) as {
+        readonly ok?: boolean;
+        readonly user?: CloudUserProfile;
+        readonly pendingUsersCount?: number;
+        readonly error?: { readonly message?: string };
+      } | null;
+
+      if (!res.ok || !body?.ok || !body.user) {
+        return {
+          ok: false,
+          status: res.status,
+          message: body?.error?.message ?? "Không thể thêm thành viên lúc này.",
+        };
+      }
+      if (typeof body.pendingUsersCount === "number") {
+        this.emit({ pendingUsersCount: Math.max(0, body.pendingUsersCount) });
+      }
+      return {
+        ok: true,
+        status: res.status,
+        data: body.user,
+        message: `Đã tạo và duyệt ngay tài khoản ${body.user.displayName}.`,
+      };
+    } catch {
+      return { ok: false, message: "Mất kết nối máy chủ." };
+    }
+  }
+
+  async approveMember(userId: string): Promise<CloudActionResult<CloudUserProfile>> {
     try {
       const res = await fetch(`/api/admin/users/${encodeURIComponent(userId)}/approve`, {
         method: "POST",
@@ -489,18 +591,29 @@ class CloudAuthStore {
       });
       const body = (await res.json().catch(() => null)) as {
         readonly ok?: boolean;
+        readonly user?: CloudUserProfile;
+        readonly pendingUsersCount?: number;
         readonly error?: { readonly message?: string };
       } | null;
       if (!res.ok || !body?.ok) {
         return {
           ok: false,
+          status: res.status,
           message: body?.error?.message ?? "Không thể duyệt thành viên.",
         };
       }
       this.emit({
-        pendingUsersCount: Math.max(0, this.state.pendingUsersCount - 1),
+        pendingUsersCount:
+          typeof body.pendingUsersCount === "number"
+            ? Math.max(0, body.pendingUsersCount)
+            : Math.max(0, this.state.pendingUsersCount - 1),
       });
-      return { ok: true, message: "Đã duyệt thành viên." };
+      return {
+        ok: true,
+        status: res.status,
+        data: body.user,
+        message: "Đã duyệt thành viên.",
+      };
     } catch {
       return { ok: false, message: "Mất kết nối máy chủ." };
     }
@@ -516,15 +629,47 @@ class CloudAuthStore {
       });
       const body = (await res.json().catch(() => null)) as {
         readonly ok?: boolean;
+        readonly pendingUsersCount?: number;
         readonly error?: { readonly message?: string };
       } | null;
       if (!res.ok || !body?.ok) {
         return {
           ok: false,
+          status: res.status,
           message: body?.error?.message ?? "Không thể thu hồi quyền.",
         };
       }
-      return { ok: true, message: "Đã thu hồi quyền truy cập." };
+      if (typeof body.pendingUsersCount === "number") {
+        this.emit({ pendingUsersCount: Math.max(0, body.pendingUsersCount) });
+      }
+      return { ok: true, status: res.status, message: "Đã từ chối / thu hồi quyền truy cập." };
+    } catch {
+      return { ok: false, message: "Mất kết nối máy chủ." };
+    }
+  }
+
+  async deleteMember(userId: string): Promise<CloudActionResult> {
+    try {
+      const res = await fetch(`/api/admin/users/${encodeURIComponent(userId)}`, {
+        method: "DELETE",
+        credentials: "include",
+      });
+      const body = (await res.json().catch(() => null)) as {
+        readonly ok?: boolean;
+        readonly pendingUsersCount?: number;
+        readonly error?: { readonly message?: string };
+      } | null;
+      if (!res.ok || !body?.ok) {
+        return {
+          ok: false,
+          status: res.status,
+          message: body?.error?.message ?? "Không thể xóa tài khoản thành viên.",
+        };
+      }
+      if (typeof body.pendingUsersCount === "number") {
+        this.emit({ pendingUsersCount: Math.max(0, body.pendingUsersCount) });
+      }
+      return { ok: true, status: res.status, message: "Đã xóa hoàn toàn tài khoản thành viên." };
     } catch {
       return { ok: false, message: "Mất kết nối máy chủ." };
     }

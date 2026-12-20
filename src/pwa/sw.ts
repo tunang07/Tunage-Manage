@@ -518,6 +518,26 @@ self.addEventListener("push", (rawEvent: PushEvent) => {
       };
 
       await self.registration.showNotification(normalized.title, showOptions);
+
+      // Immediately notify open Admin PWA tabs when a new member registration push arrives
+      if (normalized.kind === "admin_approval") {
+        const openClients = await self.clients.matchAll({
+          type: "window",
+          includeUncontrolled: true,
+        });
+        for (const client of openClients) {
+          try {
+            if (new URL(client.url).origin === self.location.origin) {
+              client.postMessage({
+                type: "TANAGE_ADMIN_PENDING_UPDATE",
+                entityId: normalized.entityId,
+              });
+            }
+          } catch {
+            // Non-critical client postMessage failure
+          }
+        }
+      }
     })(),
   );
 });

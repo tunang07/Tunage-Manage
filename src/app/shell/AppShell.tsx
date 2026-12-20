@@ -22,7 +22,7 @@ import {
   X,
 } from "lucide-react";
 import { Toaster } from "sonner";
-import { useCloudAuth } from "@/auth/cloud-auth";
+import { cloudAuth, useCloudAuth } from "@/auth/cloud-auth";
 import { InAppBrowserBanner } from "@/app/shell/InAppBrowserBanner";
 import { ShellErrorBoundary } from "@/app/shell/ShellErrorBoundary";
 import {
@@ -66,7 +66,10 @@ import {
   pushManagerClient,
 } from "@/push/push-manager-client";
 import { usePWALifecycle } from "@/pwa/PWALifecycleProvider";
-import type { SwPushNavigateMessage } from "@/pwa/pwa-types";
+import type {
+  SwAdminPendingUpdateMessage,
+  SwPushNavigateMessage,
+} from "@/pwa/pwa-types";
 import { useTheme } from "@/pwa/theme";
 import { useWeeklyReportsQuery } from "@/queries/use-routine-queries";
 import { useSyncTelemetry } from "@/queries/use-sync-telemetry";
@@ -349,12 +352,39 @@ function AppShellInner({ shellRootRef }: AppShellInnerProps) {
     }
   }, [auth.phase]);
 
+  // Keep Admin's pending member count fresh whenever the PWA is visible or polled gently
+  useEffect(() => {
+    if (auth.phase !== "authenticated" || auth.user?.role !== "admin") {
+      return undefined;
+    }
+
+    const refreshIfVisible = () => {
+      if (document.visibilityState === "visible") {
+        void cloudAuth.refreshSession();
+      }
+    };
+
+    const intervalId = window.setInterval(refreshIfVisible, 20_000);
+    document.addEventListener("visibilitychange", refreshIfVisible);
+    window.addEventListener("focus", refreshIfVisible);
+
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener("visibilitychange", refreshIfVisible);
+      window.removeEventListener("focus", refreshIfVisible);
+    };
+  }, [auth.phase, auth.user?.role]);
+
   const applyDeepLinkFromSearch = useCallback(
     (rawSearch: string) => {
       const params = new URLSearchParams(rawSearch);
       const openTarget = params.get("open");
       if (openTarget === "weekly-review") {
         setWeeklyReviewOpen(true);
+      } else if (openTarget === "members") {
+        if (cloudAuth.getSnapshot().user?.role === "admin") {
+          setSettingsOpen(true, "members");
+        }
       } else if (openTarget === "profile") {
         setSettingsOpen(true, "profile");
       }
@@ -410,14 +440,26 @@ function AppShellInner({ shellRootRef }: AppShellInnerProps) {
     };
 
     const handleSwMessage = (event: MessageEvent<unknown>) => {
-      const msg = event.data as Partial<SwPushNavigateMessage> | null;
-      if (!msg || msg.type !== "TANAGE_PUSH_NAVIGATE") return;
-      if (typeof msg.targetPath !== "string") return;
+      const raw = event.data as
+        | Partial<SwPushNavigateMessage>
+        | Partial<SwAdminPendingUpdateMessage>
+        | null;
+      if (!raw || typeof raw.type !== "string") return;
+
+      if (raw.type === "TANAGE_ADMIN_PENDING_UPDATE") {
+        if (cloudAuth.getSnapshot().user?.role === "admin") {
+          void cloudAuth.refreshSession();
+        }
+        return;
+      }
+
+      if (raw.type !== "TANAGE_PUSH_NAVIGATE") return;
+      if (typeof raw.targetPath !== "string") return;
       try {
-        const parsed = new URL(msg.targetPath, window.location.origin);
+        const parsed = new URL(raw.targetPath, window.location.origin);
         applyTabFromSearch(parsed.search, true);
       } catch {
-        applyTabFromSearch(msg.targetPath, true);
+        applyTabFromSearch(raw.targetPath, true);
       }
       void clearAppBadgeSafe();
     };
@@ -556,9 +598,9 @@ function AppShellInner({ shellRootRef }: AppShellInnerProps) {
 
   const activeTabDef = TABS.find((t) => t.id === activeTab) ?? TABS[0]!;
   const shortTodayLabel = formatDateKeyWithWeekdayVN(getTodayDateKeyVN());
-  const hasSettingsBadge =
-    needRefresh ||
-    (auth.user?.role === "admin" && auth.pendingUsersCount > 0);
+  const adminPendingCount =
+    auth.user?.role === "admin" ? auth.pendingUsersCount : 0;
+  const hasSettingsUpdateDot = needRefresh && adminPendingCount === 0;
 
   return (
     <>
@@ -651,12 +693,20 @@ function AppShellInner({ shellRootRef }: AppShellInnerProps) {
                   className="h-[18px] w-[18px]"
                   aria-hidden="true"
                 />
-                {hasSettingsBadge && (
+                {adminPendingCount > 0 ? (
+                  <span
+                    data-testid="admin-pending-header-badge"
+                    aria-label={`${adminPendingCount} yêu cầu chờ duyệt`}
+                    className="tanage-tabular absolute -top-1 -right-1 flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-alert-coral px-1 text-[10px] leading-none font-extrabold text-white ring-2 ring-canvas"
+                  >
+                    {adminPendingCount > 9 ? "9+" : adminPendingCount}
+                  </span>
+                ) : hasSettingsUpdateDot ? (
                   <span
                     aria-hidden="true"
                     className="absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-accent-lime ring-2 ring-canvas"
                   />
-                )}
+                ) : null}
               </button>
             </div>
           </div>

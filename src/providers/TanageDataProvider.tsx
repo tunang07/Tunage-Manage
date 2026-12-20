@@ -2,11 +2,13 @@ import { useCallback, useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { AlertTriangle, Database, RefreshCw } from "lucide-react";
-import { useCloudAuth } from "@/auth/cloud-auth";
+import { cloudAuth, useCloudAuth } from "@/auth/cloud-auth";
 import {
+  clearVaultToBlankSlate,
   initializeTanageVault,
   resetVaultBootstrapLock,
 } from "@/db/seed";
+import { getBoundUserId, setBoundUserId } from "@/db/tanage-db";
 import { ensurePastDaysSealedAndWeeklyReportReady } from "@/lib/analytics-engine";
 import { detectDisplayMode } from "@/pwa/environment";
 import { useVietnamClock } from "@/pwa/useVietnamClock";
@@ -16,7 +18,12 @@ import { academicsRepo } from "@/repositories/academics-repo";
 import { routineRepo } from "@/repositories/routine-repo";
 import { tutoringRepo } from "@/repositories/tutoring-repo";
 import { useDeviceSettingsStore } from "@/stores/device-settings-store";
-import { startPomodoroVisibilityBridge } from "@/stores/pomodoro-store";
+import { useNotificationCenterStore } from "@/stores/notification-center-store";
+import {
+  startPomodoroVisibilityBridge,
+  usePomodoroStore,
+} from "@/stores/pomodoro-store";
+import { useUIShellStore } from "@/stores/ui-shell-store";
 import { foregroundSyncEngine } from "@/sync/foreground-sync";
 import { networkController } from "@/sync/network-controller";
 import { isQuotaExceededError, storageGuard } from "@/sync/storage-guard";
@@ -66,9 +73,13 @@ export function TanageDataProvider({ children }: TanageDataProviderProps) {
     null,
   );
   const [attempt, setAttempt] = useState(0);
+  const [vaultBoundUserId, setVaultBoundUserId] = useState<string | null>(null);
 
   const auth = useCloudAuth();
   const { clock: vietnamClock } = useVietnamClock();
+  const activeUserId = auth.phase === "authenticated" ? (auth.user?.id ?? null) : null;
+  const isVaultBoundToActiveUser =
+    activeUserId !== null && vaultBoundUserId === activeUserId;
 
   const handleRetryConnect = useCallback(() => {
     resetVaultBootstrapLock();
@@ -99,9 +110,48 @@ export function TanageDataProvider({ children }: TanageDataProviderProps) {
     };
   }, [attempt]);
 
+  // Strictly bind local IndexedDB vault to the active cloud userId so switching accounts
+  // on the same device never leaks records or pushes another user's outbox.
+  useEffect(() => {
+    if (phase !== "ready") return undefined;
+    if (!activeUserId) {
+      setVaultBoundUserId(null);
+      foregroundSyncEngine.setAuthPaused(true);
+      return undefined;
+    }
+
+    let cancelled = false;
+    foregroundSyncEngine.setAuthPaused(true);
+
+    void (async () => {
+      const existingBound = await getBoundUserId();
+      if (cancelled) return;
+
+      if (existingBound !== null && existingBound !== activeUserId) {
+        await clearVaultToBlankSlate();
+        usePomodoroStore.getState().resetForAccountPurge();
+        useUIShellStore.getState().resetForAccountPurge();
+        useNotificationCenterStore.getState().resetForAccountPurge();
+        foregroundSyncEngine.resetRuntimeState();
+        await setBoundUserId(activeUserId);
+        await tanageQueryClient.invalidateQueries();
+      } else if (existingBound === null) {
+        await setBoundUserId(activeUserId);
+      }
+
+      if (!cancelled) {
+        setVaultBoundUserId(activeUserId);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [phase, activeUserId]);
+
   // Materialize recurring blocks/tutoring + seal past days & unseal Monday weekly reports
   useEffect(() => {
-    if (phase !== "ready" || auth.phase !== "authenticated") return undefined;
+    if (phase !== "ready" || !isVaultBoundToActiveUser) return undefined;
     let active = true;
 
     void (async () => {
@@ -163,30 +213,35 @@ export function TanageDataProvider({ children }: TanageDataProviderProps) {
     return () => {
       active = false;
     };
-  }, [phase, vietnamClock.isoDateKey, auth.phase]);
+  }, [phase, vietnamClock.isoDateKey, isVaultBoundToActiveUser]);
 
-  // Always-on automatic Cloudflare D1 sync when authenticated
+  // Always-on automatic Cloudflare D1 sync when authenticated & vault bound to current user
   useEffect(() => {
     if (phase !== "ready") return undefined;
     foregroundSyncEngine.setTransportMode("hono_rpc");
-    const canSync = auth.phase === "authenticated";
+    const canSync = isVaultBoundToActiveUser;
     foregroundSyncEngine.setAuthPaused(!canSync);
     if (canSync) {
       foregroundSyncEngine.scheduleFlush();
     }
     return undefined;
-  }, [phase, auth.phase]);
+  }, [phase, isVaultBoundToActiveUser]);
 
   useEffect(() => {
     if (phase !== "ready") return undefined;
 
     foregroundSyncEngine.setTransportMode("hono_rpc");
+    foregroundSyncEngine.setAuthPaused(true);
     networkController.start();
     foregroundSyncEngine.start();
+    const unsubUnauthorized = foregroundSyncEngine.onUnauthorized(() => {
+      void cloudAuth.refreshSession();
+    });
     const stopPomodoroBridge = startPomodoroVisibilityBridge();
     void storageGuard.inspect(detectDisplayMode() === "standalone");
 
     return () => {
+      unsubUnauthorized();
       stopPomodoroBridge();
       foregroundSyncEngine.stop();
       networkController.stop();

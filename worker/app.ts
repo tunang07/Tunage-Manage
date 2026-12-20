@@ -337,6 +337,23 @@ export function createWorkerApiApp(
       return c.json({
         ok: true,
         authenticated: false,
+        revoked: false,
+        user: null,
+        pendingUsersCount: 0,
+      });
+    }
+
+    if (user.status === "revoked") {
+      if (env.DB) {
+        await env.DB.prepare("DELETE FROM sessions WHERE user_id = ?1")
+          .bind(user.id)
+          .run();
+      }
+      c.header("Set-Cookie", buildSessionCookieHeader(c.req.raw, "", 0));
+      return c.json({
+        ok: true,
+        authenticated: false,
+        revoked: true,
         user: null,
         pendingUsersCount: 0,
       });
@@ -353,6 +370,7 @@ export function createWorkerApiApp(
     return c.json({
       ok: true,
       authenticated: true,
+      revoked: false,
       user: toPublicUserProfile(user),
       pendingUsersCount,
     });
@@ -933,8 +951,15 @@ export function createWorkerApiApp(
   });
 
   /* ==========================================================================
-   * 4. Strict Server-Enforced Admin RBAC Routes (Approve / Revoke Members)
+   * 4. Strict Server-Enforced Admin RBAC Routes (Manage / Approve / Revoke / Delete Members)
    * ======================================================================== */
+
+  async function countPendingMembers(db: D1DatabaseCompat): Promise<number> {
+    const row = await db
+      .prepare("SELECT COUNT(*) AS cnt FROM users WHERE status = 'pending'")
+      .first<{ readonly cnt: number }>();
+    return Number(row?.cnt ?? 0) || 0;
+  }
 
   app.get("/api/admin/users", async (c) => {
     const db = requireDb(c as never);
@@ -955,10 +980,97 @@ export function createWorkerApiApp(
       )
       .all<UserRow>();
 
+    const users = results.map(toPublicUserProfile);
+    const pendingUsersCount = users.filter((u) => u.status === "pending").length;
+
     return c.json({
       ok: true,
-      users: results.map(toPublicUserProfile),
+      users,
+      pendingUsersCount,
     });
+  });
+
+  app.post("/api/admin/users", async (c) => {
+    const db = requireDb(c as never);
+    const admin = c.get("user");
+    if (!db || !admin || admin.role !== "admin" || admin.status !== "approved") {
+      return c.json(
+        { ok: false, error: { code: "FORBIDDEN", message: "Chỉ Admin mới có quyền thêm thành viên." } },
+        403,
+      );
+    }
+
+    const body = (await c.req.json().catch(() => null)) as {
+      readonly email?: string;
+      readonly password?: string;
+      readonly displayName?: string;
+    } | null;
+
+    const email = typeof body?.email === "string" ? body.email.trim().toLowerCase() : "";
+    const password = typeof body?.password === "string" ? body.password : "";
+    const displayName =
+      typeof body?.displayName === "string" ? body.displayName.trim().slice(0, 60) : "";
+
+    if (displayName.length < 2) {
+      return c.json(
+        { ok: false, error: { code: "BAD_REQUEST", message: "Vui lòng nhập tên hiển thị (tối thiểu 2 ký tự)." } },
+        400,
+      );
+    }
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return c.json(
+        { ok: false, error: { code: "BAD_REQUEST", message: "Email không hợp lệ." } },
+        400,
+      );
+    }
+    if (password.length < 8 || password.length > 128) {
+      return c.json(
+        { ok: false, error: { code: "BAD_REQUEST", message: "Mật khẩu cần tối thiểu 8 ký tự." } },
+        400,
+      );
+    }
+
+    const existing = await db
+      .prepare("SELECT id FROM users WHERE email = ?1 LIMIT 1")
+      .bind(email)
+      .first();
+    if (existing) {
+      return c.json(
+        { ok: false, error: { code: "CONFLICT", message: "Email này đã tồn tại trong hệ thống." } },
+        409,
+      );
+    }
+
+    const nowMs = Date.now();
+    const userId = `usr_${globalThis.crypto.randomUUID().replace(/-/g, "").slice(0, 20)}`;
+    const passwordHash = await hashPasswordSecure(password, getPepper(env));
+
+    await db
+      .prepare(
+        `INSERT INTO users (
+          id, email, display_name, password_hash, role, status,
+          school, major, cohort, weight_kg, sleep_goal_hours, water_goal_ml, workout_goal_days,
+          created_at, updated_at
+        ) VALUES (?1, ?2, ?3, ?4, 'user', 'approved',
+          'ĐH Công nghệ - ĐHQGHN (UET)', 'Công nghệ thông tin', 'Sinh viên năm 2',
+          60, 7.5, 2100, 4, ?5, ?5)`,
+      )
+      .bind(userId, email, displayName, passwordHash, nowMs)
+      .run();
+
+    const createdUser = await db
+      .prepare("SELECT * FROM users WHERE id = ?1 LIMIT 1")
+      .bind(userId)
+      .first<UserRow>();
+
+    return c.json(
+      {
+        ok: true,
+        user: createdUser ? toPublicUserProfile(createdUser) : null,
+        pendingUsersCount: await countPendingMembers(db),
+      },
+      201,
+    );
   });
 
   app.post("/api/admin/users/:id/approve", async (c) => {
@@ -994,6 +1106,7 @@ export function createWorkerApiApp(
     return c.json({
       ok: true,
       user: updated ? toPublicUserProfile(updated) : toPublicUserProfile(target),
+      pendingUsersCount: await countPendingMembers(db),
     });
   });
 
@@ -1014,14 +1127,98 @@ export function createWorkerApiApp(
       );
     }
 
+    const target = await db
+      .prepare("SELECT id, role FROM users WHERE id = ?1 LIMIT 1")
+      .bind(targetId)
+      .first<{ readonly id: string; readonly role: string }>();
+    if (!target) {
+      return c.json(
+        { ok: false, error: { code: "NOT_FOUND", message: "Không tìm thấy thành viên." } },
+        404,
+      );
+    }
+    if (target.role === "admin") {
+      return c.json(
+        { ok: false, error: { code: "BAD_REQUEST", message: "Không thể thu hồi tài khoản Quản trị viên." } },
+        400,
+      );
+    }
+
+    const nowMs = Date.now();
     await db
       .prepare("UPDATE users SET status = 'revoked', updated_at = ?1 WHERE id = ?2 AND role != 'admin'")
-      .bind(Date.now(), targetId)
+      .bind(nowMs, targetId)
       .run();
-    await db.prepare("DELETE FROM sessions WHERE user_id = ?1").bind(targetId).run();
+    // Cap active sessions to 5m so next GET /api/auth/session detects revoked status,
+    // shows a clear rejection notice on the member device, and immediately deletes the session.
+    // All data/sync/chat APIs already reject status !== 'approved' immediately.
+    await db
+      .prepare("UPDATE sessions SET expires_at = MIN(expires_at, ?1) WHERE user_id = ?2")
+      .bind(nowMs + 5 * 60 * 1000, targetId)
+      .run();
     await db.prepare("DELETE FROM push_subscriptions WHERE user_id = ?1").bind(targetId).run();
 
-    return c.json({ ok: true });
+    return c.json({
+      ok: true,
+      pendingUsersCount: await countPendingMembers(db),
+    });
+  });
+
+  app.delete("/api/admin/users/:id", async (c) => {
+    const db = requireDb(c as never);
+    const admin = c.get("user");
+    if (!db || !admin || admin.role !== "admin" || admin.status !== "approved") {
+      return c.json(
+        { ok: false, error: { code: "FORBIDDEN", message: "Không có quyền xóa thành viên." } },
+        403,
+      );
+    }
+    const targetId = c.req.param("id");
+    if (targetId === admin.id) {
+      return c.json(
+        { ok: false, error: { code: "BAD_REQUEST", message: "Không thể tự xóa tài khoản Admin." } },
+        400,
+      );
+    }
+
+    const target = await db
+      .prepare("SELECT id, role FROM users WHERE id = ?1 LIMIT 1")
+      .bind(targetId)
+      .first<{ readonly id: string; readonly role: string }>();
+    if (!target) {
+      return c.json(
+        { ok: false, error: { code: "NOT_FOUND", message: "Không tìm thấy thành viên." } },
+        404,
+      );
+    }
+    if (target.role === "admin") {
+      return c.json(
+        { ok: false, error: { code: "BAD_REQUEST", message: "Không thể xóa tài khoản Quản trị viên." } },
+        400,
+      );
+    }
+
+    // Explicitly purge all child rows to guarantee clean removal regardless of PRAGMA foreign_keys
+    const childDeletes = [
+      "DELETE FROM sessions WHERE user_id = ?1",
+      "DELETE FROM push_subscriptions WHERE user_id = ?1",
+      "DELETE FROM push_deliveries WHERE user_id = ?1",
+      "DELETE FROM pomodoro_alarms WHERE user_id = ?1",
+      "DELETE FROM sync_records WHERE user_id = ?1",
+      "DELETE FROM sync_journal WHERE user_id = ?1",
+      "DELETE FROM daily_snapshots WHERE user_id = ?1",
+      "DELETE FROM weekly_reports WHERE user_id = ?1",
+      "DELETE FROM users WHERE id = ?1 AND role != 'admin'",
+    ];
+    for (const sql of childDeletes) {
+      await db.prepare(sql).bind(targetId).run();
+    }
+
+    return c.json({
+      ok: true,
+      deletedUserId: targetId,
+      pendingUsersCount: await countPendingMembers(db),
+    });
   });
 
   /* ==========================================================================

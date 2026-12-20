@@ -41,6 +41,11 @@ export interface SwPushNavigateMessage {
   readonly eventId?: string;
 }
 
+export interface SwAdminPendingUpdateMessage {
+  readonly type: "TANAGE_ADMIN_PENDING_UPDATE";
+  readonly entityId?: string;
+}
+
 declare global {
   const __TANAGE_BUILD_ID__: string;
 

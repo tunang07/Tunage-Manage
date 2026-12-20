@@ -26,6 +26,7 @@ export interface PendingDeepLink {
 
 export type SettingsSectionId =
   | "profile"
+  | "members"
   | "appearance"
   | "notifications"
   | "security"
