@@ -31,7 +31,7 @@ export default defineConfig({
         ...minimal2023Preset.maskable,
         padding: 0.2,
         resizeOptions: {
-          background: "#0A1310",
+          background: "#215847",
           fit: "contain",
         },
       },
@@ -39,7 +39,7 @@ export default defineConfig({
         ...minimal2023Preset.apple,
         padding: 0.08,
         resizeOptions: {
-          background: "#0A1310",
+          background: "#215847",
           fit: "contain",
         },
       },

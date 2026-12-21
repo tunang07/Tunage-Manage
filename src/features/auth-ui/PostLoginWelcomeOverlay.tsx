@@ -124,9 +124,6 @@ export function PostLoginWelcomeOverlay({
         <h2 className="text-2xl font-extrabold tracking-tight text-text-main">
           Xin chào {displayName || "Bạn"}
         </h2>
-        <p className="pt-2 text-[12px] font-medium text-text-muted/80">
-          Chạm nhẹ để vào ứng dụng ngay
-        </p>
       </div>
     </div>
   );
