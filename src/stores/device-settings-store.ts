@@ -7,6 +7,14 @@ import {
 } from "@/auth/pin-crypto";
 import type { PinHashRecord } from "@/auth/pin-crypto";
 import { APP_META_KEYS, db } from "@/db/tanage-db";
+import {
+  DEFAULT_HEIGHT_CM,
+  MAX_WATER_TARGET_ML,
+  MIN_WATER_TARGET_ML,
+  evaluateBodyMetrics,
+  sanitizeHeightCm,
+  sanitizeWeightKg,
+} from "@/lib/health-engine";
 import { setHapticsEnabled as applyGlobalHapticsFlag } from "@/lib/haptics";
 import { createSafeId } from "@/lib/safe-id";
 import {
@@ -27,6 +35,7 @@ export interface DeviceSettingsData {
   readonly major: string;
   readonly cohort: string;
   readonly weightKg: number;
+  readonly heightCm: number;
   readonly sleepGoalHours: number;
   readonly waterGoalMl: number;
   readonly workoutGoalDays: number;
@@ -54,6 +63,7 @@ export interface DeviceSettingsStore extends DeviceSettingsData {
     readonly sleepGoalHours?: number;
     readonly workoutGoalDays?: number;
     readonly weightKg?: number;
+    readonly heightCm?: number;
   }) => void;
   readonly syncProfileFromCloud: (profile: {
     readonly displayName: string;
@@ -61,6 +71,7 @@ export interface DeviceSettingsStore extends DeviceSettingsData {
     readonly major: string;
     readonly cohort: string;
     readonly weightKg: number;
+    readonly heightCm?: number;
     readonly sleepGoalHours: number;
     readonly waterGoalMl: number;
     readonly workoutGoalDays: number;
@@ -99,8 +110,9 @@ const DEFAULT_DEVICE_SETTINGS: DeviceSettingsData = {
   major: "Công nghệ thông tin",
   cohort: "Sinh viên năm 2",
   weightKg: 60,
+  heightCm: DEFAULT_HEIGHT_CM,
   sleepGoalHours: 7.5,
-  waterGoalMl: 2100,
+  waterGoalMl: 1700,
   workoutGoalDays: 4,
   hapticsEnabled: true,
   gpuSaverMode: false,
@@ -132,44 +144,72 @@ export const useDeviceSettingsStore = create<DeviceSettingsStore>()(
 
       setWaterGoalMl: (goalMl) =>
         set({
-          waterGoalMl: Math.max(500, Math.min(6000, Math.round(goalMl))),
+          waterGoalMl: Math.max(
+            MIN_WATER_TARGET_ML,
+            Math.min(MAX_WATER_TARGET_ML, Math.round(goalMl)),
+          ),
         }),
 
       updateHealthGoals: (patch) =>
-        set((state) => ({
-          displayName:
-            patch.displayName !== undefined
-              ? patch.displayName.trim().slice(0, 60) || state.displayName
-              : state.displayName,
-          waterGoalMl:
-            patch.waterGoalMl !== undefined
-              ? Math.max(500, Math.min(6000, Math.round(patch.waterGoalMl)))
-              : state.waterGoalMl,
-          sleepGoalHours:
-            patch.sleepGoalHours !== undefined
-              ? Math.max(4, Math.min(12, Math.round(patch.sleepGoalHours * 2) / 2))
-              : state.sleepGoalHours,
-          workoutGoalDays:
-            patch.workoutGoalDays !== undefined
-              ? Math.max(1, Math.min(7, Math.round(patch.workoutGoalDays)))
-              : state.workoutGoalDays,
-          weightKg:
+        set((state) => {
+          const nextWeight =
             patch.weightKg !== undefined
-              ? Math.max(30, Math.min(180, Math.round(patch.weightKg * 10) / 10))
-              : state.weightKg,
-        })),
+              ? sanitizeWeightKg(patch.weightKg)
+              : state.weightKg;
+          const nextHeight =
+            patch.heightCm !== undefined
+              ? sanitizeHeightCm(patch.heightCm)
+              : state.heightCm;
+          const bsaWater = evaluateBodyMetrics(
+            nextWeight,
+            nextHeight,
+          ).baseWaterTargetMl;
+          return {
+            displayName:
+              patch.displayName !== undefined
+                ? patch.displayName.trim().slice(0, 60) || state.displayName
+                : state.displayName,
+            waterGoalMl:
+              patch.waterGoalMl !== undefined
+                ? Math.max(
+                    MIN_WATER_TARGET_ML,
+                    Math.min(MAX_WATER_TARGET_ML, Math.round(patch.waterGoalMl)),
+                  )
+                : patch.weightKg !== undefined || patch.heightCm !== undefined
+                  ? bsaWater
+                  : Math.min(MAX_WATER_TARGET_ML, state.waterGoalMl),
+            sleepGoalHours:
+              patch.sleepGoalHours !== undefined
+                ? Math.max(4, Math.min(12, Math.round(patch.sleepGoalHours * 2) / 2))
+                : state.sleepGoalHours,
+            workoutGoalDays:
+              patch.workoutGoalDays !== undefined
+                ? Math.max(1, Math.min(7, Math.round(patch.workoutGoalDays)))
+                : state.workoutGoalDays,
+            weightKg: nextWeight,
+            heightCm: nextHeight,
+          };
+        }),
 
-      syncProfileFromCloud: (profile) =>
+      syncProfileFromCloud: (profile) => {
+        const nextWeight = sanitizeWeightKg(profile.weightKg);
+        const nextHeight = sanitizeHeightCm(profile.heightCm);
+        const derivedWater = evaluateBodyMetrics(
+          nextWeight,
+          nextHeight,
+        ).baseWaterTargetMl;
         set({
           displayName: profile.displayName.trim().slice(0, 60) || "Tuấn Anh",
           school: profile.school,
           major: profile.major,
           cohort: profile.cohort,
-          weightKg: Math.max(30, Math.min(180, profile.weightKg)),
+          weightKg: nextWeight,
+          heightCm: nextHeight,
           sleepGoalHours: Math.max(5, Math.min(11, profile.sleepGoalHours)),
-          waterGoalMl: Math.max(1000, Math.min(5000, Math.round(profile.waterGoalMl))),
+          waterGoalMl: derivedWater,
           workoutGoalDays: Math.max(1, Math.min(7, Math.round(profile.workoutGoalDays))),
-        }),
+        });
+      },
 
       setHapticsEnabled: (enabled) => {
         applyGlobalHapticsFlag(enabled);
@@ -391,6 +431,7 @@ export const useDeviceSettingsStore = create<DeviceSettingsStore>()(
         major: state.major,
         cohort: state.cohort,
         weightKg: state.weightKg,
+        heightCm: state.heightCm,
         sleepGoalHours: state.sleepGoalHours,
         waterGoalMl: state.waterGoalMl,
         workoutGoalDays: state.workoutGoalDays,

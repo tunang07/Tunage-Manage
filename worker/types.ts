@@ -60,6 +60,7 @@ export interface UserRow {
   readonly major: string;
   readonly cohort: string;
   readonly weight_kg: number;
+  readonly height_cm?: number;
   readonly sleep_goal_hours: number;
   readonly water_goal_ml: number;
   readonly workout_goal_days: number;
@@ -77,6 +78,7 @@ export interface PublicUserProfile {
   readonly major: string;
   readonly cohort: string;
   readonly weightKg: number;
+  readonly heightCm: number;
   readonly sleepGoalHours: number;
   readonly waterGoalMl: number;
   readonly workoutGoalDays: number;
@@ -111,7 +113,105 @@ export interface PushSubscriptionRow {
   readonly updated_at: number;
 }
 
+export type TaskReminderEntityKind = "timeBlock" | "course" | "tutoringSession";
+export type TaskReminderStatus =
+  | "pending_ack"
+  | "snoozed"
+  | "acknowledged"
+  | "running"
+  | "done_notified"
+  | "confirmed"
+  | "dismissed";
+
+export interface TaskReminderRow {
+  readonly id: string;
+  readonly user_id: string;
+  readonly entity_kind: TaskReminderEntityKind;
+  readonly entity_id: string;
+  readonly date_key: string;
+  readonly title: string;
+  readonly subtitle: string;
+  readonly start_time_hm: string;
+  readonly duration_min: number;
+  readonly start_at_ms: number;
+  readonly end_at_ms: number;
+  readonly status: TaskReminderStatus;
+  readonly snooze_count: number;
+  readonly snooze_until_ms: number | null;
+  readonly followup_sent_at_ms: number | null;
+  readonly acked_at_ms: number | null;
+  readonly done_notified_at_ms: number | null;
+  readonly confirmed_at_ms: number | null;
+  readonly created_at: number;
+  readonly updated_at: number;
+}
+
+export interface PublicTaskReminder {
+  readonly id: string;
+  readonly entityKind: TaskReminderEntityKind;
+  readonly entityId: string;
+  readonly dateKey: string;
+  readonly title: string;
+  readonly subtitle: string;
+  readonly startTimeHm: string;
+  readonly durationMin: number;
+  readonly startAtMs: number;
+  readonly endAtMs: number;
+  readonly status: TaskReminderStatus;
+  readonly snoozeCount: number;
+  readonly snoozeUntilMs: number | null;
+}
+
+export function toPublicTaskReminder(row: TaskReminderRow): PublicTaskReminder {
+  return {
+    id: row.id,
+    entityKind: row.entity_kind,
+    entityId: row.entity_id,
+    dateKey: row.date_key,
+    title: row.title,
+    subtitle: row.subtitle,
+    startTimeHm: row.start_time_hm,
+    durationMin: row.duration_min,
+    startAtMs: row.start_at_ms,
+    endAtMs: row.end_at_ms,
+    status: row.status,
+    snoozeCount: row.snooze_count,
+    snoozeUntilMs: row.snooze_until_ms,
+  };
+}
+
+export function computeWorkerBsaWaterTargetMl(
+  weightKg: number,
+  heightCm = 170,
+  workoutDone = false,
+): number {
+  const safeWeight =
+    Number.isFinite(weightKg) && weightKg >= 30 && weightKg <= 180
+      ? weightKg
+      : 60;
+  const safeHeight =
+    Number.isFinite(heightCm) && heightCm >= 120 && heightCm <= 230
+      ? heightCm
+      : 170;
+  const bsa = Math.sqrt((safeHeight * safeWeight) / 3600);
+  const rawBase = Math.round((bsa * 1000) / 50) * 50;
+  const base = Math.max(1400, Math.min(2000, rawBase));
+  return workoutDone ? Math.min(2000, base + 200) : base;
+}
+
 export function toPublicUserProfile(row: UserRow): PublicUserProfile {
+  const safeHeight =
+    typeof row.height_cm === "number" &&
+    Number.isFinite(row.height_cm) &&
+    row.height_cm >= 120 &&
+    row.height_cm <= 230
+      ? row.height_cm
+      : 170;
+  const normalizedWaterGoal = computeWorkerBsaWaterTargetMl(
+    row.weight_kg,
+    safeHeight,
+    false,
+  );
   return {
     id: row.id,
     email: row.email,
@@ -122,8 +222,9 @@ export function toPublicUserProfile(row: UserRow): PublicUserProfile {
     major: row.major,
     cohort: row.cohort,
     weightKg: row.weight_kg,
+    heightCm: safeHeight,
     sleepGoalHours: row.sleep_goal_hours,
-    waterGoalMl: row.water_goal_ml,
+    waterGoalMl: normalizedWaterGoal,
     workoutGoalDays: row.workout_goal_days,
     createdAt: row.created_at,
     updatedAt: row.updated_at,

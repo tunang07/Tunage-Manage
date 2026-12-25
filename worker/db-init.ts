@@ -21,8 +21,9 @@ const SCHEMA_STATEMENTS: readonly string[] = [
     major TEXT NOT NULL DEFAULT 'Công nghệ thông tin',
     cohort TEXT NOT NULL DEFAULT 'Sinh viên năm 2',
     weight_kg REAL NOT NULL DEFAULT 62,
+    height_cm REAL NOT NULL DEFAULT 170,
     sleep_goal_hours REAL NOT NULL DEFAULT 7.5,
-    water_goal_ml INTEGER NOT NULL DEFAULT 2200,
+    water_goal_ml INTEGER NOT NULL DEFAULT 1700,
     workout_goal_days INTEGER NOT NULL DEFAULT 4,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
@@ -130,6 +131,32 @@ const SCHEMA_STATEMENTS: readonly string[] = [
     PRIMARY KEY (user_id, week_key)
   )`,
   `CREATE INDEX IF NOT EXISTS idx_weekly_reports_user ON weekly_reports (user_id, week_key DESC)`,
+  `CREATE TABLE IF NOT EXISTS task_reminders (
+    id TEXT PRIMARY KEY NOT NULL,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    entity_kind TEXT NOT NULL CHECK (entity_kind IN ('timeBlock', 'course', 'tutoringSession')),
+    entity_id TEXT NOT NULL,
+    date_key TEXT NOT NULL,
+    title TEXT NOT NULL,
+    subtitle TEXT NOT NULL DEFAULT '',
+    start_time_hm TEXT NOT NULL,
+    duration_min INTEGER NOT NULL DEFAULT 60,
+    start_at_ms INTEGER NOT NULL,
+    end_at_ms INTEGER NOT NULL,
+    status TEXT NOT NULL CHECK (status IN (
+      'pending_ack', 'snoozed', 'acknowledged', 'running', 'done_notified', 'confirmed', 'dismissed'
+    )) DEFAULT 'pending_ack',
+    snooze_count INTEGER NOT NULL DEFAULT 0,
+    snooze_until_ms INTEGER,
+    followup_sent_at_ms INTEGER,
+    acked_at_ms INTEGER,
+    done_notified_at_ms INTEGER,
+    confirmed_at_ms INTEGER,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_task_reminders_user_date ON task_reminders (user_id, date_key, status)`,
+  `CREATE INDEX IF NOT EXISTS idx_task_reminders_status_due ON task_reminders (status, end_at_ms)`,
 ];
 
 let schemaBootedForDb: WeakSet<object> = new WeakSet();
@@ -141,6 +168,20 @@ export async function ensureD1SchemaAndAdmin(
   if (!schemaBootedForDb.has(db as unknown as object)) {
     for (const sql of SCHEMA_STATEMENTS) {
       await db.prepare(sql).run();
+    }
+    // Idempotent online column upgrade for existing D1 databases created before migration 0002
+    try {
+      const { results: cols } = await db
+        .prepare("PRAGMA table_info(users)")
+        .all<{ readonly name?: string }>();
+      const hasHeight = cols.some((col) => col.name === "height_cm");
+      if (!hasHeight) {
+        await db
+          .prepare("ALTER TABLE users ADD COLUMN height_cm REAL NOT NULL DEFAULT 170")
+          .run();
+      }
+    } catch {
+      // Ignore if database already has column or PRAGMA unsupported
     }
     schemaBootedForDb.add(db as unknown as object);
   }
@@ -177,11 +218,11 @@ export async function ensureD1SchemaAndAdmin(
       .prepare(
         `INSERT INTO users (
           id, email, display_name, password_hash, role, status,
-          school, major, cohort, weight_kg, sleep_goal_hours, water_goal_ml, workout_goal_days,
+          school, major, cohort, weight_kg, height_cm, sleep_goal_hours, water_goal_ml, workout_goal_days,
           created_at, updated_at
         ) VALUES (?1, ?2, ?3, ?4, 'admin', 'approved',
           'ĐH Công nghệ - ĐHQGHN (UET)', 'Công nghệ thông tin', 'Sinh viên năm 2',
-          62, 7.5, 2200, 4, ?5, ?5)`,
+          62, 170, 7.5, 1700, 4, ?5, ?5)`,
       )
       .bind("admin-primary", adminEmail, displayName, adminPasswordHash, now)
       .run();

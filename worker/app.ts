@@ -14,15 +14,25 @@ import {
   verifyPasswordSecure,
 } from "./crypto";
 import {
+  buildTaskReminderId,
   getVietnamClockParts,
+  mapReminderEntityKindToTable,
   notifyAdminsOfPendingRegistration,
   resolveVapidCredentials,
+  vnDateTimeToEpochMs,
+  WORKER_HYDRATION_CHECKPOINTS,
+  WORKER_HYDRATION_WINDOW_END_MIN,
+  WORKER_HYDRATION_WINDOW_START_MIN,
 } from "./cron-engine";
 import { ensureD1SchemaAndAdmin } from "./db-init";
 import {
+  computeWorkerBsaWaterTargetMl,
+  toPublicTaskReminder,
   toPublicUserProfile,
   type D1DatabaseCompat,
   type PushSubscriptionRow,
+  type TaskReminderEntityKind,
+  type TaskReminderRow,
   type UserRow,
   type WorkerEnv,
 } from "./types";
@@ -466,11 +476,11 @@ export function createWorkerApiApp(
       .prepare(
         `INSERT INTO users (
           id, email, display_name, password_hash, role, status,
-          school, major, cohort, weight_kg, sleep_goal_hours, water_goal_ml, workout_goal_days,
+          school, major, cohort, weight_kg, height_cm, sleep_goal_hours, water_goal_ml, workout_goal_days,
           created_at, updated_at
         ) VALUES (?1, ?2, ?3, ?4, 'user', 'pending',
           'ĐH Công nghệ - ĐHQGHN (UET)', 'Công nghệ thông tin', 'Sinh viên năm 2',
-          60, 7.5, 2100, 4, ?5, ?5)`,
+          60, 170, 7.5, 1700, 4, ?5, ?5)`,
       )
       .bind(userId, email, displayName, passwordHash, nowMs)
       .run();
@@ -843,6 +853,7 @@ export function createWorkerApiApp(
       readonly major?: string;
       readonly cohort?: string;
       readonly weightKg?: number;
+      readonly heightCm?: number;
       readonly sleepGoalHours?: number;
       readonly waterGoalMl?: number;
       readonly workoutGoalDays?: number;
@@ -864,14 +875,17 @@ export function createWorkerApiApp(
       typeof body?.weightKg === "number" && Number.isFinite(body.weightKg)
         ? Math.max(30, Math.min(180, Math.round(body.weightKg * 10) / 10))
         : user.weight_kg;
+    const heightCm =
+      typeof body?.heightCm === "number" && Number.isFinite(body.heightCm)
+        ? Math.max(120, Math.min(230, Math.round(body.heightCm * 10) / 10))
+        : typeof user.height_cm === "number" && Number.isFinite(user.height_cm)
+          ? user.height_cm
+          : 170;
     const sleepGoalHours =
       typeof body?.sleepGoalHours === "number" && Number.isFinite(body.sleepGoalHours)
         ? Math.max(5, Math.min(11, Math.round(body.sleepGoalHours * 2) / 2))
         : user.sleep_goal_hours;
-    const waterGoalMl =
-      typeof body?.waterGoalMl === "number" && Number.isFinite(body.waterGoalMl)
-        ? Math.max(1000, Math.min(5000, Math.round(body.waterGoalMl)))
-        : Math.max(1200, Math.round(weightKg * 35));
+    const waterGoalMl = computeWorkerBsaWaterTargetMl(weightKg, heightCm, false);
     const workoutGoalDays =
       typeof body?.workoutGoalDays === "number" && Number.isFinite(body.workoutGoalDays)
         ? Math.max(1, Math.min(7, Math.round(body.workoutGoalDays)))
@@ -882,9 +896,9 @@ export function createWorkerApiApp(
       .prepare(
         `UPDATE users
          SET display_name = ?1, school = ?2, major = ?3, cohort = ?4,
-             weight_kg = ?5, sleep_goal_hours = ?6, water_goal_ml = ?7,
-             workout_goal_days = ?8, updated_at = ?9
-         WHERE id = ?10`,
+             weight_kg = ?5, height_cm = ?6, sleep_goal_hours = ?7, water_goal_ml = ?8,
+             workout_goal_days = ?9, updated_at = ?10
+         WHERE id = ?11`,
       )
       .bind(
         displayName,
@@ -892,6 +906,7 @@ export function createWorkerApiApp(
         major,
         cohort,
         weightKg,
+        heightCm,
         sleepGoalHours,
         waterGoalMl,
         workoutGoalDays,
@@ -1049,11 +1064,11 @@ export function createWorkerApiApp(
       .prepare(
         `INSERT INTO users (
           id, email, display_name, password_hash, role, status,
-          school, major, cohort, weight_kg, sleep_goal_hours, water_goal_ml, workout_goal_days,
+          school, major, cohort, weight_kg, height_cm, sleep_goal_hours, water_goal_ml, workout_goal_days,
           created_at, updated_at
         ) VALUES (?1, ?2, ?3, ?4, 'user', 'approved',
           'ĐH Công nghệ - ĐHQGHN (UET)', 'Công nghệ thông tin', 'Sinh viên năm 2',
-          60, 7.5, 2100, 4, ?5, ?5)`,
+          60, 170, 7.5, 1700, 4, ?5, ?5)`,
       )
       .bind(userId, email, displayName, passwordHash, nowMs)
       .run();
@@ -1203,6 +1218,7 @@ export function createWorkerApiApp(
       "DELETE FROM sessions WHERE user_id = ?1",
       "DELETE FROM push_subscriptions WHERE user_id = ?1",
       "DELETE FROM push_deliveries WHERE user_id = ?1",
+      "DELETE FROM task_reminders WHERE user_id = ?1",
       "DELETE FROM pomodoro_alarms WHERE user_id = ?1",
       "DELETE FROM sync_records WHERE user_id = ?1",
       "DELETE FROM sync_journal WHERE user_id = ?1",
@@ -1750,6 +1766,762 @@ export function createWorkerApiApp(
     }
 
     return c.json({ ok: true, removedCount });
+  });
+
+  /* ==========================================================================
+   * 6b. Interactive Push Actions & Hidden Task Countdown APIs
+   *     - `GET /api/v1/reminders/pending` (syncs in-app quick cards & watcher)
+   *     - `POST /api/v1/push/action` (background SW buttons + in-app quick cards)
+   * ======================================================================== */
+
+  async function commitServerSyncMutation(
+    db: D1DatabaseCompat,
+    userId: string,
+    entityTable: string,
+    entityId: string,
+    operation: "CREATE" | "UPDATE",
+    nextPayloadObj: Record<string, unknown>,
+    nowMs: number,
+  ): Promise<number> {
+    const existing = await db
+      .prepare(
+        `SELECT updated_at FROM sync_records
+         WHERE user_id = ?1 AND entity_table = ?2 AND entity_id = ?3
+         LIMIT 1`,
+      )
+      .bind(userId, entityTable, entityId)
+      .first<{ readonly updated_at: number }>();
+
+    const effectiveUpdatedAt = existing
+      ? Math.max(nowMs, existing.updated_at + 1)
+      : nowMs;
+    const finalized: Record<string, unknown> = {
+      ...nextPayloadObj,
+      id: entityId,
+      updatedAt: effectiveUpdatedAt,
+      deletedAt: null,
+      syncStatus: "synced",
+    };
+    const payloadJson = JSON.stringify(finalized);
+    const opId = `srv_${globalThis.crypto.randomUUID().replace(/-/g, "").slice(0, 20)}`;
+
+    const journalRes = await db
+      .prepare(
+        `INSERT INTO sync_journal (
+          user_id, op_id, entity_table, entity_id, operation,
+          payload_json, updated_at, deleted_at, created_at
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, ?8)`,
+      )
+      .bind(
+        userId,
+        opId,
+        entityTable,
+        entityId,
+        operation,
+        payloadJson,
+        effectiveUpdatedAt,
+        nowMs,
+      )
+      .run();
+
+    const cursor = Number(journalRes.meta?.last_row_id ?? 0);
+
+    await db
+      .prepare(
+        `INSERT INTO sync_records (
+          user_id, entity_table, entity_id, payload_json,
+          updated_at, deleted_at, server_cursor
+        ) VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6)
+        ON CONFLICT(user_id, entity_table, entity_id) DO UPDATE SET
+          payload_json = excluded.payload_json,
+          updated_at = excluded.updated_at,
+          deleted_at = NULL,
+          server_cursor = excluded.server_cursor`,
+      )
+      .bind(userId, entityTable, entityId, payloadJson, effectiveUpdatedAt, cursor)
+      .run();
+
+    return cursor;
+  }
+
+  function parseHmToMinutesSafe(hm: string): number {
+    const [h, m] = hm.split(":").map((v) => Number.parseInt(v, 10));
+    if (!Number.isFinite(h) || !Number.isFinite(m)) return -1;
+    return h * 60 + m;
+  }
+
+  app.get("/api/v1/reminders/pending", async (c) => {
+    const db = requireDb(c as never);
+    const user = c.get("user");
+    if (!db || !user || user.status !== "approved") {
+      return c.json(
+        { ok: false, error: { code: "UNAUTHORIZED", message: "Chưa đăng nhập." } },
+        401,
+      );
+    }
+
+    const nowMs = Date.now();
+    const vn = getVietnamClockParts(nowMs);
+
+    // 1. Advance active hidden countdown timers to exact real-time state
+    await db
+      .prepare(
+        `UPDATE task_reminders
+         SET status = 'running', updated_at = ?1
+         WHERE user_id = ?2 AND status = 'acknowledged'
+           AND start_at_ms <= ?1 AND end_at_ms > ?1`,
+      )
+      .bind(nowMs, user.id)
+      .run();
+
+    await db
+      .prepare(
+        `UPDATE task_reminders
+         SET status = 'done_notified', done_notified_at_ms = COALESCE(done_notified_at_ms, ?1), updated_at = ?1
+         WHERE user_id = ?2 AND status IN ('acknowledged', 'running')
+           AND end_at_ms <= ?1 AND end_at_ms >= ?3`,
+      )
+      .bind(nowMs, user.id, nowMs - 12 * 3_600_000)
+      .run();
+
+    // 2. Resolve user's preferred lead minutes (default 15) & read today's records
+    const latestSub = await db
+      .prepare(
+        "SELECT prefs_json FROM push_subscriptions WHERE user_id = ?1 ORDER BY updated_at DESC LIMIT 1",
+      )
+      .bind(user.id)
+      .first<{ readonly prefs_json: string }>();
+
+    let leadMin = 15;
+    if (latestSub?.prefs_json) {
+      try {
+        const parsed = JSON.parse(latestSub.prefs_json) as {
+          readonly preClassLeadMinutes?: number;
+        };
+        if (
+          parsed.preClassLeadMinutes === 10 ||
+          parsed.preClassLeadMinutes === 15 ||
+          parsed.preClassLeadMinutes === 30
+        ) {
+          leadMin = parsed.preClassLeadMinutes;
+        }
+      } catch {
+        leadMin = 15;
+      }
+    }
+
+    const { results: records } = await db
+      .prepare(
+        `SELECT entity_table, entity_id, payload_json
+         FROM sync_records
+         WHERE user_id = ?1 AND deleted_at IS NULL
+           AND entity_table IN ('dailyVitals', 'timeBlocks', 'courses', 'tutoringSessions')`,
+      )
+      .bind(user.id)
+      .all<{
+        readonly entity_table: string;
+        readonly entity_id: string;
+        readonly payload_json: string;
+      }>();
+
+    let todayWaterMl = 0;
+    let todayWorkoutDone = false;
+    let latestDrinkLoggedAt = 0;
+    const activeEntities = new Map<string, Record<string, unknown>>();
+
+    for (const row of records) {
+      let rec: Record<string, unknown> | null = null;
+      try {
+        rec = JSON.parse(row.payload_json) as Record<string, unknown>;
+      } catch {
+        rec = null;
+      }
+      if (!rec) continue;
+      activeEntities.set(`${row.entity_table}:${row.entity_id}`, rec);
+
+      if (row.entity_table === "dailyVitals" && rec.dateKey === vn.dateKey) {
+        todayWaterMl = Number(rec.waterMl ?? 0) || 0;
+        todayWorkoutDone = Boolean(rec.workoutDone);
+        const logs = Array.isArray(rec.drinkLogs) ? rec.drinkLogs : [];
+        for (const item of logs) {
+          const ts = Number((item as { loggedAt?: number }).loggedAt ?? 0) || 0;
+          if (ts > latestDrinkLoggedAt) latestDrinkLoggedAt = ts;
+        }
+      }
+
+      // Ensure pending_ack exists for any upcoming today event currently inside [start - leadMin, start]
+      const ensureUpcoming = async (
+        entityKind: TaskReminderEntityKind,
+        startHm: string,
+        durationMin: number,
+        title: string,
+        subtitle: string,
+      ) => {
+        const startMin = parseHmToMinutesSafe(startHm);
+        if (startMin < 0) return;
+        const minsUntil = startMin - vn.minutesOfDay;
+        if (minsUntil < -1 || minsUntil > leadMin) return;
+
+        const reminderId = buildTaskReminderId(
+          user.id,
+          entityKind,
+          row.entity_id,
+          vn.dateKey,
+        );
+        const startAtMs = vnDateTimeToEpochMs(vn.dateKey, startMin);
+        const endAtMs = startAtMs + Math.max(5, durationMin) * 60_000;
+        await db
+          .prepare(
+            `INSERT OR IGNORE INTO task_reminders (
+              id, user_id, entity_kind, entity_id, date_key,
+              title, subtitle, start_time_hm, duration_min,
+              start_at_ms, end_at_ms, status, snooze_count,
+              snooze_until_ms, followup_sent_at_ms, acked_at_ms,
+              done_notified_at_ms, confirmed_at_ms, created_at, updated_at
+            ) VALUES (
+              ?1, ?2, ?3, ?4, ?5,
+              ?6, ?7, ?8, ?9,
+              ?10, ?11, 'pending_ack', 0,
+              NULL, NULL, NULL,
+              NULL, NULL, ?12, ?12
+            )`,
+          )
+          .bind(
+            reminderId,
+            user.id,
+            entityKind,
+            row.entity_id,
+            vn.dateKey,
+            title.slice(0, 180),
+            subtitle.slice(0, 220),
+            startHm,
+            Math.max(5, Math.min(720, Math.round(durationMin))),
+            startAtMs,
+            endAtMs,
+            nowMs,
+          )
+          .run();
+      };
+
+      if (row.entity_table === "timeBlocks" && rec.completed !== true) {
+        const recDays = Array.isArray(rec.recurrenceDays) ? rec.recurrenceDays : [];
+        if (rec.dateKey === vn.dateKey || recDays.includes(vn.dayOfWeek)) {
+          await ensureUpcoming(
+            "timeBlock",
+            String(rec.startTimeHm ?? ""),
+            Number(rec.durationMin ?? 60) || 60,
+            String(rec.title ?? "Lịch trình"),
+            String(rec.note ?? "Lịch trình cá nhân"),
+          );
+        }
+      } else if (
+        row.entity_table === "courses" &&
+        rec.dayOfWeek === vn.dayOfWeek &&
+        rec.lastCheckInDateKey !== vn.dateKey
+      ) {
+        const startHm = String(rec.startTimeHm ?? "");
+        const endHm = String(rec.endTimeHm ?? "");
+        const sMin = parseHmToMinutesSafe(startHm);
+        const eMin = parseHmToMinutesSafe(endHm);
+        const dur = sMin >= 0 && eMin > sMin ? eMin - sMin : 90;
+        const label = `${String(rec.code ?? "")} ${String(rec.name ?? "")}`.trim();
+        await ensureUpcoming(
+          "course",
+          startHm,
+          dur,
+          label || "Môn học",
+          rec.room ? `Phòng ${String(rec.room)}` : "Lịch học đại học",
+        );
+      } else if (
+        row.entity_table === "tutoringSessions" &&
+        rec.dateKey === vn.dateKey &&
+        rec.status !== "completed"
+      ) {
+        await ensureUpcoming(
+          "tutoringSession",
+          String(rec.startTimeHm ?? ""),
+          Number(rec.durationMin ?? 90) || 90,
+          String(rec.topic ?? "Ca dạy thêm"),
+          `${String(rec.mode ?? "Offline")} · Ca dạy thêm`,
+        );
+      }
+    }
+
+    // 3. Read today's active task reminders & prune any whose entity was already manually completed/deleted
+    const { results: reminderRows } = await db
+      .prepare(
+        `SELECT * FROM task_reminders
+         WHERE user_id = ?1 AND date_key = ?2
+           AND status IN ('pending_ack', 'snoozed', 'acknowledged', 'running', 'done_notified')
+         ORDER BY start_at_ms ASC`,
+      )
+      .bind(user.id, vn.dateKey)
+      .all<TaskReminderRow>();
+
+    const liveReminders: TaskReminderRow[] = [];
+    for (const row of reminderRows) {
+      const table = mapReminderEntityKindToTable(row.entity_kind);
+      const rec = activeEntities.get(`${table}:${row.entity_id}`);
+      const alreadyDone =
+        !rec ||
+        (row.entity_kind === "timeBlock" && rec.completed === true) ||
+        (row.entity_kind === "course" && rec.lastCheckInDateKey === row.date_key) ||
+        (row.entity_kind === "tutoringSession" && rec.status === "completed");
+
+      if (alreadyDone) {
+        await db
+          .prepare(
+            "UPDATE task_reminders SET status = 'confirmed', confirmed_at_ms = ?1, updated_at = ?1 WHERE id = ?2",
+          )
+          .bind(nowMs, row.id)
+          .run();
+        continue;
+      }
+
+      // Drop expired unacknowledged pre-reminders once their event already finished
+      if (row.status === "pending_ack" && nowMs > row.end_at_ms) {
+        await db
+          .prepare(
+            "UPDATE task_reminders SET status = 'dismissed', updated_at = ?1 WHERE id = ?2",
+          )
+          .bind(nowMs, row.id)
+          .run();
+        continue;
+      }
+
+      liveReminders.push(row);
+    }
+
+    // 4. Compute hydration checkpoint status strictly inside 07:00 – 22:00 VN
+    const waterTargetMl = computeWorkerBsaWaterTargetMl(
+      user.weight_kg,
+      user.height_cm ?? 170,
+      todayWorkoutDone,
+    );
+    const remainingMl = Math.max(0, waterTargetMl - todayWaterMl);
+    const withinWindow =
+      vn.minutesOfDay >= WORKER_HYDRATION_WINDOW_START_MIN &&
+      vn.minutesOfDay <= WORKER_HYDRATION_WINDOW_END_MIN;
+
+    let activeCheckpointHm: string | null = null;
+    if (withinWindow && remainingMl > 0) {
+      for (let i = WORKER_HYDRATION_CHECKPOINTS.length - 1; i >= 0; i -= 1) {
+        const cpHm = WORKER_HYDRATION_CHECKPOINTS[i]!;
+        const cpMin = parseHmToMinutesSafe(cpHm);
+        if (vn.minutesOfDay >= cpMin && vn.minutesOfDay <= cpMin + 45) {
+          const cpEpochMs = vnDateTimeToEpochMs(vn.dateKey, cpMin);
+          if (latestDrinkLoggedAt < cpEpochMs) {
+            activeCheckpointHm = cpHm;
+          }
+          break;
+        }
+      }
+    }
+
+    return c.json({
+      ok: true,
+      serverTime: nowMs,
+      dateKey: vn.dateKey,
+      water: {
+        currentMl: todayWaterMl,
+        targetMl: waterTargetMl,
+        remainingMl,
+        withinWindow,
+        activeCheckpointHm,
+      },
+      reminders: liveReminders.map(toPublicTaskReminder),
+    });
+  });
+
+  app.post("/api/v1/push/action", async (c) => {
+    const db = requireDb(c as never);
+    const user = c.get("user");
+    if (!db || !user || user.status !== "approved") {
+      return c.json(
+        { ok: false, error: { code: "UNAUTHORIZED", message: "Chưa đăng nhập." } },
+        401,
+      );
+    }
+
+    const body = (await c.req.json().catch(() => null)) as {
+      readonly type?: string;
+      readonly volumeMl?: number;
+      readonly dateKey?: string;
+      readonly reminderId?: string;
+      readonly extraMinutes?: number;
+    } | null;
+
+    const actionType = typeof body?.type === "string" ? body.type.trim() : "";
+    const nowMs = Date.now();
+    const vn = getVietnamClockParts(nowMs);
+
+    // 1. Water quick-log action (from lock-screen push button OR in-app quick card)
+    if (actionType === "water_log") {
+      const volumeMl =
+        typeof body?.volumeMl === "number" && Number.isFinite(body.volumeMl)
+          ? Math.max(30, Math.min(2000, Math.round(body.volumeMl)))
+          : 0;
+      if (volumeMl < 30) {
+        return c.json(
+          { ok: false, error: { code: "BAD_REQUEST", message: "Dung tích nước không hợp lệ." } },
+          400,
+        );
+      }
+
+      const targetDateKey =
+        typeof body?.dateKey === "string" && /^\d{4}-\d{2}-\d{2}$/.test(body.dateKey)
+          ? body.dateKey
+          : vn.dateKey;
+
+      const existingRow = await db
+        .prepare(
+          `SELECT entity_id, payload_json FROM sync_records
+           WHERE user_id = ?1 AND entity_table = 'dailyVitals'
+             AND (entity_id = ?2 OR entity_id = ?3)
+             AND deleted_at IS NULL
+           LIMIT 1`,
+        )
+        .bind(user.id, targetDateKey, `vitals:${targetDateKey}`)
+        .first<{ readonly entity_id: string; readonly payload_json: string }>();
+
+      const entityId = existingRow?.entity_id ?? targetDateKey;
+      let existingObj: Record<string, unknown> | null = null;
+      if (existingRow?.payload_json) {
+        try {
+          existingObj = JSON.parse(existingRow.payload_json) as Record<string, unknown>;
+        } catch {
+          existingObj = null;
+        }
+      }
+
+      const prevWater = Number(existingObj?.waterMl ?? 0) || 0;
+      const prevLogs = Array.isArray(existingObj?.drinkLogs)
+        ? (existingObj!.drinkLogs as unknown[])
+        : [];
+      const workoutDone = Boolean(existingObj?.workoutDone);
+
+      const newLogEntry = {
+        id: `hyd_${globalThis.crypto.randomUUID().replace(/-/g, "").slice(0, 14)}`,
+        loggedAt: nowMs,
+        timeHm: vn.timeHm,
+        drinkType: "water",
+        volumeMl,
+        hydrationFactor: 1,
+        effectiveMl: volumeMl,
+        caffeineMg: 0,
+      };
+
+      const nextWaterMl = Math.min(10_000, prevWater + volumeMl);
+      const nextPayload: Record<string, unknown> = {
+        id: entityId,
+        dateKey: targetDateKey,
+        waterMl: nextWaterMl,
+        caffeineMg: Number(existingObj?.caffeineMg ?? 0) || 0,
+        drinkLogs: [newLogEntry, ...prevLogs].slice(0, 60),
+        sleepHours: Number(existingObj?.sleepHours ?? 0) || 0,
+        ...(existingObj?.sleepBedtimeHm ? { sleepBedtimeHm: existingObj.sleepBedtimeHm } : {}),
+        ...(existingObj?.sleepWakeHm ? { sleepWakeHm: existingObj.sleepWakeHm } : {}),
+        ...(existingObj?.sleepQuality ? { sleepQuality: existingObj.sleepQuality } : {}),
+        ...(existingObj?.sleepFeeling ? { sleepFeeling: existingObj.sleepFeeling } : {}),
+        ...(existingObj?.sleepLateReason !== undefined
+          ? { sleepLateReason: existingObj.sleepLateReason }
+          : {}),
+        workoutDone,
+        workoutLogs: Array.isArray(existingObj?.workoutLogs) ? existingObj!.workoutLogs : [],
+        focusMinutes: Number(existingObj?.focusMinutes ?? 0) || 0,
+        focusSessions: Array.isArray(existingObj?.focusSessions)
+          ? existingObj!.focusSessions
+          : [],
+        streakDays: Number(existingObj?.streakDays ?? 0) || 0,
+      };
+
+      await commitServerSyncMutation(
+        db,
+        user.id,
+        "dailyVitals",
+        entityId,
+        existingObj ? "UPDATE" : "CREATE",
+        nextPayload,
+        nowMs,
+      );
+
+      const waterTargetMl = computeWorkerBsaWaterTargetMl(
+        user.weight_kg,
+        user.height_cm ?? 170,
+        workoutDone,
+      );
+      const remainingMl = Math.max(0, waterTargetMl - nextWaterMl);
+
+      return c.json({
+        ok: true,
+        action: "water_log",
+        dateKey: targetDateKey,
+        addedMl: volumeMl,
+        waterMl: nextWaterMl,
+        targetMl: waterTargetMl,
+        remainingMl,
+      });
+    }
+
+    // 2. Task reminder lifecycle actions require reminderId owned by current user
+    const reminderId =
+      typeof body?.reminderId === "string" ? body.reminderId.trim() : "";
+    if (!reminderId) {
+      return c.json(
+        { ok: false, error: { code: "BAD_REQUEST", message: "Thiếu mã nhắc lịch (reminderId)." } },
+        400,
+      );
+    }
+
+    const row = await db
+      .prepare("SELECT * FROM task_reminders WHERE id = ?1 AND user_id = ?2 LIMIT 1")
+      .bind(reminderId, user.id)
+      .first<TaskReminderRow>();
+
+    if (!row) {
+      return c.json(
+        { ok: false, error: { code: "NOT_FOUND", message: "Không tìm thấy nhắc lịch." } },
+        404,
+      );
+    }
+
+    if (actionType === "task_okie") {
+      const nextStatus = nowMs >= row.start_at_ms ? "running" : "acknowledged";
+      await db
+        .prepare(
+          `UPDATE task_reminders
+           SET status = ?1, acked_at_ms = ?2, snooze_until_ms = NULL, updated_at = ?2
+           WHERE id = ?3 AND user_id = ?4`,
+        )
+        .bind(nextStatus, nowMs, row.id, user.id)
+        .run();
+
+      const updated = await db
+        .prepare("SELECT * FROM task_reminders WHERE id = ?1 LIMIT 1")
+        .bind(row.id)
+        .first<TaskReminderRow>();
+
+      return c.json({
+        ok: true,
+        action: "task_okie",
+        reminder: updated ? toPublicTaskReminder(updated) : toPublicTaskReminder(row),
+      });
+    }
+
+    if (actionType === "task_snooze") {
+      const nextSnoozeCount = row.snooze_count + 1;
+      const candidateSnoozeMs = Math.min(nowMs + 10 * 60_000, row.start_at_ms);
+      const shouldDismiss =
+        row.snooze_count >= 1 ||
+        nowMs >= row.start_at_ms ||
+        candidateSnoozeMs <= nowMs + 60_000;
+
+      if (shouldDismiss) {
+        await db
+          .prepare(
+            `UPDATE task_reminders
+             SET status = 'dismissed', snooze_count = ?1, snooze_until_ms = NULL, updated_at = ?2
+             WHERE id = ?3 AND user_id = ?4`,
+          )
+          .bind(nextSnoozeCount, nowMs, row.id, user.id)
+          .run();
+      } else {
+        await db
+          .prepare(
+            `UPDATE task_reminders
+             SET status = 'snoozed', snooze_count = ?1, snooze_until_ms = ?2, updated_at = ?3
+             WHERE id = ?4 AND user_id = ?5`,
+          )
+          .bind(nextSnoozeCount, candidateSnoozeMs, nowMs, row.id, user.id)
+          .run();
+      }
+
+      const updated = await db
+        .prepare("SELECT * FROM task_reminders WHERE id = ?1 LIMIT 1")
+        .bind(row.id)
+        .first<TaskReminderRow>();
+
+      return c.json({
+        ok: true,
+        action: "task_snooze",
+        dismissed: shouldDismiss,
+        snoozeUntilMs: shouldDismiss ? null : candidateSnoozeMs,
+        reminder: updated ? toPublicTaskReminder(updated) : toPublicTaskReminder(row),
+      });
+    }
+
+    if (actionType === "task_extend") {
+      const extraMinutes =
+        typeof body?.extraMinutes === "number" && Number.isFinite(body.extraMinutes)
+          ? Math.max(5, Math.min(60, Math.round(body.extraMinutes)))
+          : 15;
+      const nextEndAtMs = Math.max(nowMs, row.end_at_ms) + extraMinutes * 60_000;
+      await db
+        .prepare(
+          `UPDATE task_reminders
+           SET status = 'running', end_at_ms = ?1, done_notified_at_ms = NULL, updated_at = ?2
+           WHERE id = ?3 AND user_id = ?4`,
+        )
+        .bind(nextEndAtMs, nowMs, row.id, user.id)
+        .run();
+
+      const updated = await db
+        .prepare("SELECT * FROM task_reminders WHERE id = ?1 LIMIT 1")
+        .bind(row.id)
+        .first<TaskReminderRow>();
+
+      return c.json({
+        ok: true,
+        action: "task_extend",
+        extraMinutes,
+        reminder: updated ? toPublicTaskReminder(updated) : toPublicTaskReminder(row),
+      });
+    }
+
+    if (actionType === "task_dismiss") {
+      await db
+        .prepare(
+          `UPDATE task_reminders
+           SET status = 'dismissed', snooze_until_ms = NULL, updated_at = ?1
+           WHERE id = ?2 AND user_id = ?3`,
+        )
+        .bind(nowMs, row.id, user.id)
+        .run();
+      return c.json({ ok: true, action: "task_dismiss", reminderId: row.id });
+    }
+
+    if (actionType === "task_confirm_done") {
+      await db
+        .prepare(
+          `UPDATE task_reminders
+           SET status = 'confirmed', confirmed_at_ms = ?1, updated_at = ?1
+           WHERE id = ?2 AND user_id = ?3`,
+        )
+        .bind(nowMs, row.id, user.id)
+        .run();
+
+      const entityTable = mapReminderEntityKindToTable(row.entity_kind);
+      const syncRow = await db
+        .prepare(
+          `SELECT payload_json FROM sync_records
+           WHERE user_id = ?1 AND entity_table = ?2 AND entity_id = ?3 AND deleted_at IS NULL
+           LIMIT 1`,
+        )
+        .bind(user.id, entityTable, row.entity_id)
+        .first<{ readonly payload_json: string }>();
+
+      let entityUpdated = false;
+      if (syncRow?.payload_json) {
+        try {
+          const rec = JSON.parse(syncRow.payload_json) as Record<string, unknown>;
+          if (row.entity_kind === "timeBlock" && rec.completed !== true) {
+            await commitServerSyncMutation(
+              db,
+              user.id,
+              "timeBlocks",
+              row.entity_id,
+              "UPDATE",
+              { ...rec, completed: true },
+              nowMs,
+            );
+            entityUpdated = true;
+          } else if (
+            row.entity_kind === "course" &&
+            rec.lastCheckInDateKey !== row.date_key
+          ) {
+            const prevAttended = Number(rec.attendedCount ?? 0) || 0;
+            await commitServerSyncMutation(
+              db,
+              user.id,
+              "courses",
+              row.entity_id,
+              "UPDATE",
+              {
+                ...rec,
+                attendedCount: prevAttended + 1,
+                lastCheckInDateKey: row.date_key,
+              },
+              nowMs,
+            );
+            entityUpdated = true;
+          } else if (
+            row.entity_kind === "tutoringSession" &&
+            rec.status !== "completed"
+          ) {
+            await commitServerSyncMutation(
+              db,
+              user.id,
+              "tutoringSessions",
+              row.entity_id,
+              "UPDATE",
+              { ...rec, status: "completed" },
+              nowMs,
+            );
+            entityUpdated = true;
+
+            // Mirror client tutoringRepo.completeTutoringSession: increment class cycle & unpaidAmount
+            const classId = typeof rec.classId === "string" ? rec.classId : "";
+            if (classId) {
+              const clsRow = await db
+                .prepare(
+                  `SELECT payload_json FROM sync_records
+                   WHERE user_id = ?1 AND entity_table = 'tutoringClasses'
+                     AND entity_id = ?2 AND deleted_at IS NULL
+                   LIMIT 1`,
+                )
+                .bind(user.id, classId)
+                .first<{ readonly payload_json: string }>();
+              if (clsRow?.payload_json) {
+                try {
+                  const clsRec = JSON.parse(clsRow.payload_json) as Record<string, unknown>;
+                  const feePerSession = Number(clsRec.feePerSession ?? 0) || 0;
+                  const taughtInCycle = Number(clsRec.taughtInCycle ?? 0) || 0;
+                  const unpaidAmount = Number(clsRec.unpaidAmount ?? 0) || 0;
+                  await commitServerSyncMutation(
+                    db,
+                    user.id,
+                    "tutoringClasses",
+                    classId,
+                    "UPDATE",
+                    {
+                      ...clsRec,
+                      taughtInCycle: taughtInCycle + 1,
+                      unpaidAmount: unpaidAmount + feePerSession,
+                    },
+                    nowMs,
+                  );
+                } catch {
+                  // Ignore malformed class JSON
+                }
+              }
+            }
+          }
+        } catch {
+          // Ignore malformed entity JSON
+        }
+      }
+
+      const updated = await db
+        .prepare("SELECT * FROM task_reminders WHERE id = ?1 LIMIT 1")
+        .bind(row.id)
+        .first<TaskReminderRow>();
+
+      return c.json({
+        ok: true,
+        action: "task_confirm_done",
+        entityUpdated,
+        completedEntity: {
+          entityKind: row.entity_kind,
+          entityId: row.entity_id,
+        },
+        reminder: updated ? toPublicTaskReminder(updated) : toPublicTaskReminder(row),
+      });
+    }
+
+    return c.json(
+      { ok: false, error: { code: "BAD_REQUEST", message: `Hành động không hỗ trợ: ${actionType}` } },
+      400,
+    );
   });
 
   /* ==========================================================================

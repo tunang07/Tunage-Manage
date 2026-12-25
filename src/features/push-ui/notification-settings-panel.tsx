@@ -209,7 +209,7 @@ export function NotificationSettingsPanel({
         <div className="flex items-center justify-between gap-2">
           <span className="flex items-center gap-2 text-[13.5px] font-semibold text-text-main">
             <Clock3 className="h-4 w-4 text-text-muted" />
-            <span>Nhắc trước giờ học</span>
+            <span>Nhắc trước giờ bắt đầu</span>
           </span>
           <div className="grid grid-cols-3 gap-1.5">
             {LEAD_MINUTES_OPTIONS.map((mins) => (

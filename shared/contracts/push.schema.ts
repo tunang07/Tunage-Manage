@@ -102,6 +102,7 @@ export const DeclarativePushKindSchema = z.enum([
   "class_reminder",
   "schedule_reminder",
   "tutoring_reminder",
+  "task_done",
   "deadline_alert",
   "tuition_due",
   "health_hydration",
@@ -111,10 +112,24 @@ export const DeclarativePushKindSchema = z.enum([
   "test_bell",
 ]);
 
+export const PushNotificationActionSchema = z.object({
+  action: z.string().min(1).max(40),
+  title: z.string().min(1).max(60),
+});
+
 export const DeclarativeWebPushNotificationDataSchema = z.object({
   targetPath: z.string(),
   kind: DeclarativePushKindSchema,
   entityId: z.string().optional(),
+  entityKind: z.enum(["timeBlock", "course", "tutoringSession"]).optional(),
+  reminderId: z.string().optional(),
+  dateKey: z.string().optional(),
+  promptKind: z.enum(["hydration", "task_pre", "task_done"]).optional(),
+  waterTargetMl: z.number().int().optional(),
+  waterCurrentMl: z.number().int().optional(),
+  taskTitle: z.string().optional(),
+  startTimeHm: z.string().optional(),
+  durationMin: z.number().int().optional(),
   eventId: z.string(),
 });
 
@@ -129,6 +144,7 @@ export const DeclarativeWebPushNotificationSchema = z.object({
   badge: z.string().url().optional(),
   silent: z.literal(false).default(false),
   app_badge: z.number().int().min(0).optional(),
+  actions: z.array(PushNotificationActionSchema).max(3).optional(),
   data: DeclarativeWebPushNotificationDataSchema,
 });
 

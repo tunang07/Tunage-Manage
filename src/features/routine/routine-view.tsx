@@ -72,7 +72,7 @@ export function RoutineView({
   const tutoringQuery = useTutoringOverviewQuery();
 
   const weightKg = useDeviceSettingsStore((s) => s.weightKg);
-  const waterGoalBaseMl = useDeviceSettingsStore((s) => s.waterGoalMl);
+  const heightCm = useDeviceSettingsStore((s) => s.heightCm);
   const sleepGoalHours = useDeviceSettingsStore((s) => s.sleepGoalHours);
   const workoutGoalDays = useDeviceSettingsStore((s) => s.workoutGoalDays);
 
@@ -124,12 +124,13 @@ export function RoutineView({
     [deadlines],
   );
 
-  // Dynamic water goal (weight-based + auto +400ml on workout days)
+  // Dynamic water goal (Height + Weight Mosteller BSA, workout +200ml capped <= 2000ml)
   const effectiveWaterTargetMl = computeDynamicWaterTargetMl(
     weightKg,
     vitals.workoutDone,
-    waterGoalBaseMl,
+    { heightCm },
   );
+  const remainingWaterMl = Math.max(0, effectiveWaterTargetMl - vitals.waterMl);
   const waterPct = Math.min(
     100,
     Math.round((vitals.waterMl / Math.max(1000, effectiveWaterTargetMl)) * 100),
@@ -409,13 +410,18 @@ export function RoutineView({
                 <span>Nước uống</span>
               </p>
               <div className="tanage-tabular mt-1 flex items-baseline gap-1">
-                <span className="text-[22px] leading-none font-extrabold text-text-main">
+                <span className="text-[22px] leading-none font-extrabold text-sky-600 dark:text-sky-400">
                   <NumberFlow value={vitals.waterMl} />
                 </span>
                 <span className="text-[12.5px] font-medium text-text-muted">
                   / {effectiveWaterTargetMl} ml
                 </span>
               </div>
+              <p className="tanage-tabular mt-1 text-[11.5px] font-semibold text-sky-600 dark:text-sky-300">
+                {remainingWaterMl > 0
+                  ? `Còn lại ${remainingWaterMl} ml (07:00 – 22:00)`
+                  : "Đã uống đủ mục tiêu hôm nay"}
+              </p>
             </div>
 
             <div className="flex flex-col items-end gap-1">
@@ -426,7 +432,9 @@ export function RoutineView({
                     ? "bg-accent-lime/20 text-primary dark:text-accent-lime"
                     : hydrationPace.status === "on_track"
                       ? "bg-sky-500/15 text-sky-600 dark:text-sky-300"
-                      : "bg-highlight-gold/20 text-highlight-gold",
+                      : hydrationPace.status === "resting"
+                        ? "bg-surface-solid text-text-muted"
+                        : "bg-highlight-gold/20 text-highlight-gold",
                 )}
               >
                 {hydrationPace.label}
@@ -447,18 +455,25 @@ export function RoutineView({
             />
           </div>
 
-          <div className="grid grid-cols-3 gap-2">
+          <div className="grid grid-cols-4 gap-1.5">
+            <button
+              type="button"
+              onClick={() => handleQuickWater(150)}
+              className="tanage-chrome tanage-tabular flex min-h-[40px] items-center justify-center rounded-xl border border-sky-500/25 bg-surface-solid text-[12px] font-bold text-sky-600 dark:text-sky-400 active:scale-95"
+            >
+              +150 ml
+            </button>
             <button
               type="button"
               onClick={() => handleQuickWater(250)}
-              className="tanage-chrome tanage-tabular flex min-h-[40px] items-center justify-center rounded-xl bg-surface-solid text-[12.5px] font-bold text-text-main active:scale-95"
+              className="tanage-chrome tanage-tabular flex min-h-[40px] items-center justify-center rounded-xl border border-sky-500/25 bg-surface-solid text-[12px] font-bold text-sky-600 dark:text-sky-400 active:scale-95"
             >
               +250 ml
             </button>
             <button
               type="button"
               onClick={() => handleQuickWater(500)}
-              className="tanage-chrome tanage-tabular flex min-h-[40px] items-center justify-center rounded-xl bg-surface-solid text-[12.5px] font-bold text-text-main active:scale-95"
+              className="tanage-chrome tanage-tabular flex min-h-[40px] items-center justify-center rounded-xl border border-sky-500/25 bg-surface-solid text-[12px] font-bold text-sky-600 dark:text-sky-400 active:scale-95"
             >
               +500 ml
             </button>
@@ -468,10 +483,10 @@ export function RoutineView({
                 haptics.tick();
                 setHydrationOpen(true);
               }}
-              className="tanage-chrome flex min-h-[40px] items-center justify-center gap-1 rounded-xl border border-border-glass bg-surface-solid text-[12.5px] font-semibold text-primary dark:text-accent-lime active:scale-95"
+              className="tanage-chrome flex min-h-[40px] items-center justify-center gap-1 rounded-xl border border-sky-500/35 bg-sky-500/10 text-[12px] font-bold text-sky-600 dark:text-sky-300 active:scale-95"
             >
               <Plus className="h-3.5 w-3.5" />
-              <span>Đồ uống</span>
+              <span>Khác</span>
             </button>
           </div>
         </div>

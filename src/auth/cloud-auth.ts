@@ -23,6 +23,7 @@ export interface CloudUserProfile {
   readonly major: string;
   readonly cohort: string;
   readonly weightKg: number;
+  readonly heightCm: number;
   readonly sleepGoalHours: number;
   readonly waterGoalMl: number;
   readonly workoutGoalDays: number;
@@ -78,7 +79,13 @@ function readCachedUser(): CloudUserProfile | null {
         parsed.status === "approved" ||
         parsed.status === "revoked")
     ) {
-      return parsed as CloudUserProfile;
+      return {
+        ...parsed,
+        heightCm:
+          typeof parsed.heightCm === "number" && Number.isFinite(parsed.heightCm)
+            ? parsed.heightCm
+            : 170,
+      } as CloudUserProfile;
     }
     return null;
   } catch {
@@ -114,6 +121,10 @@ function syncProfileToDeviceStore(user: CloudUserProfile | null): void {
     major: user.major,
     cohort: user.cohort,
     weightKg: user.weightKg,
+    heightCm:
+      typeof user.heightCm === "number" && Number.isFinite(user.heightCm)
+        ? user.heightCm
+        : 170,
     sleepGoalHours: user.sleepGoalHours,
     waterGoalMl: user.waterGoalMl,
     workoutGoalDays: user.workoutGoalDays,
@@ -421,6 +432,7 @@ class CloudAuthStore {
     readonly major?: string;
     readonly cohort?: string;
     readonly weightKg?: number;
+    readonly heightCm?: number;
     readonly sleepGoalHours?: number;
     readonly waterGoalMl?: number;
     readonly workoutGoalDays?: number;

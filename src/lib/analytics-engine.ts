@@ -27,6 +27,7 @@ import type { FocusContextKind, SleepLateReason } from "@/types/domain";
 
 export interface UserHealthGoals {
   readonly weightKg: number;
+  readonly heightCm?: number;
   readonly waterGoalMl: number;
   readonly sleepGoalHours: number;
   readonly workoutGoalDays: number;
@@ -82,7 +83,7 @@ export function computeDaySnapshot(
   const waterTargetMl = computeDynamicWaterTargetMl(
     goals.weightKg,
     workoutDone,
-    goals.waterGoalMl,
+    { heightCm: goals.heightCm },
   );
   const caffeineMg = vitals?.caffeineMg ?? 0;
   const sleepHours = vitals?.sleepHours ?? 0;

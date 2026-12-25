@@ -22,6 +22,11 @@ export interface VapidCredentials {
   readonly privateKey: string;
 }
 
+export interface PushNotificationActionItem {
+  readonly action: string;
+  readonly title: string;
+}
+
 export interface RichPushNotificationInput {
   readonly title: string;
   readonly body: string;
@@ -30,6 +35,16 @@ export interface RichPushNotificationInput {
   readonly kind: string;
   readonly tag?: string;
   readonly entityId?: string;
+  readonly entityKind?: "timeBlock" | "course" | "tutoringSession";
+  readonly reminderId?: string;
+  readonly dateKey?: string;
+  readonly promptKind?: "hydration" | "task_pre" | "task_done";
+  readonly waterTargetMl?: number;
+  readonly waterCurrentMl?: number;
+  readonly taskTitle?: string;
+  readonly startTimeHm?: string;
+  readonly durationMin?: number;
+  readonly actions?: readonly PushNotificationActionItem[];
   readonly eventId: string;
   readonly appBadge?: number;
 }
@@ -263,10 +278,33 @@ export function buildDeclarativePushEnvelope(
       silent: false,
       ...(input.tag ? { tag: input.tag.slice(0, 64) } : {}),
       ...(typeof input.appBadge === "number" ? { app_badge: input.appBadge } : {}),
+      ...(input.actions && input.actions.length > 0
+        ? {
+            actions: input.actions.slice(0, 3).map((a) => ({
+              action: a.action,
+              title: a.title,
+            })),
+          }
+        : {}),
       data: {
         targetPath: safePath,
         kind: input.kind,
         ...(input.entityId ? { entityId: input.entityId } : {}),
+        ...(input.entityKind ? { entityKind: input.entityKind } : {}),
+        ...(input.reminderId ? { reminderId: input.reminderId } : {}),
+        ...(input.dateKey ? { dateKey: input.dateKey } : {}),
+        ...(input.promptKind ? { promptKind: input.promptKind } : {}),
+        ...(typeof input.waterTargetMl === "number"
+          ? { waterTargetMl: input.waterTargetMl }
+          : {}),
+        ...(typeof input.waterCurrentMl === "number"
+          ? { waterCurrentMl: input.waterCurrentMl }
+          : {}),
+        ...(input.taskTitle ? { taskTitle: input.taskTitle } : {}),
+        ...(input.startTimeHm ? { startTimeHm: input.startTimeHm } : {}),
+        ...(typeof input.durationMin === "number"
+          ? { durationMin: input.durationMin }
+          : {}),
         eventId: input.eventId,
       },
     },

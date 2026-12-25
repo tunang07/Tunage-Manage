@@ -21,11 +21,39 @@ import type {
 /* ============================================================================
  * Tanage Health & Circadian Engine (`src/lib/health-engine.ts`)
  * Tailored for UET-VNU Year-2 Engineering Students:
- * - Weight-based + workout-adjusted hydration target & live pace
+ * - Height + Weight (Mosteller BSA & Asian BMI) hydration target (capped <= 2000 ml)
+ * - Strict 07:00 – 22:00 hydration window with 7 physiological checkpoints
  * - Drink hydration factor & caffeine tracking (15:00 sleep cutoff alert)
  * - Tomorrow-schedule-aware 90-minute sleep-cycle bedtime advisor
  * - Weekly Sleep Debt & workout cadence analytics
  * ========================================================================== */
+
+export const DEFAULT_HEIGHT_CM = 170;
+export const MIN_HEIGHT_CM = 120;
+export const MAX_HEIGHT_CM = 230;
+export const DEFAULT_WEIGHT_KG = 60;
+export const MIN_WEIGHT_KG = 30;
+export const MAX_WEIGHT_KG = 180;
+
+export const MIN_WATER_TARGET_ML = 1400;
+export const MAX_WATER_TARGET_ML = 2000;
+export const WORKOUT_WATER_BONUS_ML = 200;
+
+export const HYDRATION_WINDOW_START_MIN = 7 * 60; // 07:00 VN
+export const HYDRATION_WINDOW_END_MIN = 22 * 60; // 22:00 VN
+
+export const HYDRATION_CHECKPOINT_TIMES = [
+  "07:30",
+  "09:30",
+  "11:30",
+  "14:00",
+  "16:30",
+  "19:00",
+  "21:00",
+] as const;
+
+export const HYDRATION_QUICK_VOLUMES_ML = [150, 250, 350, 500] as const;
+export const HYDRATION_PUSH_VOLUMES_ML = [150, 250, 500] as const;
 
 export interface DrinkPresetInfo {
   readonly kind: HydrationDrinkType;
@@ -132,58 +160,186 @@ export function computeDrinkHydrationAndCaffeine(
   return { effectiveMl, caffeineMg };
 }
 
+export type BmiCategory =
+  | "underweight"
+  | "normal"
+  | "overweight_mild"
+  | "overweight";
+
+export interface BodyMetricsEvaluation {
+  readonly weightKg: number;
+  readonly heightCm: number;
+  readonly bmi: number;
+  readonly bsaM2: number;
+  readonly category: BmiCategory;
+  readonly label: string;
+  readonly baseWaterTargetMl: number;
+}
+
+export function sanitizeWeightKg(weightKg: number): number {
+  if (!Number.isFinite(weightKg)) return DEFAULT_WEIGHT_KG;
+  return Math.max(
+    MIN_WEIGHT_KG,
+    Math.min(MAX_WEIGHT_KG, Math.round(weightKg * 10) / 10),
+  );
+}
+
+export function sanitizeHeightCm(heightCm: number | undefined): number {
+  if (typeof heightCm !== "number" || !Number.isFinite(heightCm)) {
+    return DEFAULT_HEIGHT_CM;
+  }
+  return Math.max(
+    MIN_HEIGHT_CM,
+    Math.min(MAX_HEIGHT_CM, Math.round(heightCm * 10) / 10),
+  );
+}
+
 /**
- * Dynamic water target = round_to_50(weightKg * 35ml) + (workoutDone ? 400ml : 0).
+ * Evaluates adult body metrics using both Height (cm) and Weight (kg):
+ * - BMI (Asian adult classification)
+ * - Mosteller Body Surface Area: BSA (m²) = sqrt((heightCm * weightKg) / 3600)
+ * - Direct drinking water target (excluding ~25–30% water from meals) =
+ *   clamp(1400, 2000, round_to_50(BSA * 1000))
+ */
+export function evaluateBodyMetrics(
+  weightKg: number,
+  heightCm = DEFAULT_HEIGHT_CM,
+): BodyMetricsEvaluation {
+  const safeWeight = sanitizeWeightKg(weightKg);
+  const safeHeight = sanitizeHeightCm(heightCm);
+  const heightM = safeHeight / 100;
+  const bmi = Math.round((safeWeight / (heightM * heightM)) * 10) / 10;
+  const bsaM2 =
+    Math.round(Math.sqrt((safeHeight * safeWeight) / 3600) * 100) / 100;
+
+  let category: BmiCategory;
+  let label: string;
+  if (bmi < 18.5) {
+    category = "underweight";
+    label = "Thiếu cân";
+  } else if (bmi < 23) {
+    category = "normal";
+    label = "Cân đối";
+  } else if (bmi < 25) {
+    category = "overweight_mild";
+    label = "Hơi thừa nhẹ";
+  } else {
+    category = "overweight";
+    label = "Thừa cân";
+  }
+
+  const rawWater = Math.round((Math.sqrt((safeHeight * safeWeight) / 3600) * 1000) / 50) * 50;
+  const baseWaterTargetMl = Math.max(
+    MIN_WATER_TARGET_ML,
+    Math.min(MAX_WATER_TARGET_ML, rawWater),
+  );
+
+  return {
+    weightKg: safeWeight,
+    heightCm: safeHeight,
+    bmi,
+    bsaM2,
+    category,
+    label,
+    baseWaterTargetMl,
+  };
+}
+
+/**
+ * Dynamic daily drinking water target using Height + Weight (Mosteller BSA):
+ * - Base target: 1400 – 2000 ml (direct drinking water, excluding food moisture)
+ * - Workout day: +200 ml replenishment, still strictly capped at <= 2000 ml
  */
 export function computeDynamicWaterTargetMl(
   weightKg: number,
   workoutDone: boolean,
-  explicitBaseGoalMl?: number,
+  heightOrOptions?: number | { readonly heightCm?: number },
 ): number {
-  const safeWeight =
-    Number.isFinite(weightKg) && weightKg >= 30 && weightKg <= 180
-      ? weightKg
-      : 60;
-  const weightDerived = Math.max(
-    1200,
-    Math.round((safeWeight * 35) / 50) * 50,
+  const resolvedHeight =
+    typeof heightOrOptions === "object" && heightOrOptions !== null
+      ? heightOrOptions.heightCm
+      : typeof heightOrOptions === "number" &&
+          heightOrOptions >= MIN_HEIGHT_CM &&
+          heightOrOptions <= MAX_HEIGHT_CM
+        ? heightOrOptions
+        : DEFAULT_HEIGHT_CM;
+
+  const { baseWaterTargetMl } = evaluateBodyMetrics(weightKg, resolvedHeight);
+  if (!workoutDone) {
+    return baseWaterTargetMl;
+  }
+  return Math.min(
+    MAX_WATER_TARGET_ML,
+    baseWaterTargetMl + WORKOUT_WATER_BONUS_ML,
   );
-  const base =
-    typeof explicitBaseGoalMl === "number" && explicitBaseGoalMl >= 1000
-      ? explicitBaseGoalMl
-      : weightDerived;
-  return base + (workoutDone ? 400 : 0);
+}
+
+export function isWithinHydrationWindowVN(nowMinVN: number): boolean {
+  return (
+    nowMinVN >= HYDRATION_WINDOW_START_MIN &&
+    nowMinVN <= HYDRATION_WINDOW_END_MIN
+  );
 }
 
 export interface HydrationPaceStatus {
   readonly expectedMl: number;
+  readonly remainingMl: number;
   readonly deltaMl: number;
-  readonly status: "goal_reached" | "on_track" | "behind";
+  readonly status: "goal_reached" | "on_track" | "behind" | "resting";
   readonly label: string;
 }
 
 /**
- * Evaluates live hydration progress against linear waking window (07:00 – 22:00 VN).
+ * Evaluates live hydration progress strictly within the 07:00 – 22:00 VN waking window.
  */
 export function computeHydrationPace(
   waterMl: number,
   targetMl: number,
   nowMinVN: number,
 ): HydrationPaceStatus {
-  const safeTarget = Math.max(1000, targetMl);
-  if (waterMl >= safeTarget) {
+  const safeTarget = Math.max(
+    MIN_WATER_TARGET_ML,
+    Math.min(MAX_WATER_TARGET_ML, Math.round(targetMl)),
+  );
+  const remainingMl = Math.max(0, safeTarget - Math.max(0, Math.round(waterMl)));
+
+  if (remainingMl === 0) {
     return {
       expectedMl: safeTarget,
+      remainingMl: 0,
       deltaMl: waterMl - safeTarget,
       status: "goal_reached",
       label: "Đạt mục tiêu",
     };
   }
-  const startMin = 7 * 60;
-  const endMin = 22 * 60;
+
+  if (nowMinVN < HYDRATION_WINDOW_START_MIN) {
+    return {
+      expectedMl: 0,
+      remainingMl,
+      deltaMl: waterMl,
+      status: "resting",
+      label: "Nhắc từ 07:00",
+    };
+  }
+
+  if (nowMinVN > HYDRATION_WINDOW_END_MIN) {
+    return {
+      expectedMl: safeTarget,
+      remainingMl,
+      deltaMl: waterMl - safeTarget,
+      status: "resting",
+      label: "Nghỉ sau 22:00",
+    };
+  }
+
   const progress = Math.max(
     0,
-    Math.min(1, (nowMinVN - startMin) / (endMin - startMin)),
+    Math.min(
+      1,
+      (nowMinVN - HYDRATION_WINDOW_START_MIN) /
+        (HYDRATION_WINDOW_END_MIN - HYDRATION_WINDOW_START_MIN),
+    ),
   );
   const expectedMl = Math.round((safeTarget * progress) / 50) * 50;
   const deltaMl = waterMl - expectedMl;
@@ -191,6 +347,7 @@ export function computeHydrationPace(
   if (deltaMl >= -200) {
     return {
       expectedMl,
+      remainingMl,
       deltaMl,
       status: "on_track",
       label: "Đúng nhịp",
@@ -199,6 +356,7 @@ export function computeHydrationPace(
   const deficit = Math.round(Math.abs(deltaMl) / 50) * 50;
   return {
     expectedMl,
+    remainingMl,
     deltaMl,
     status: "behind",
     label: `Thiếu ~${deficit} ml`,

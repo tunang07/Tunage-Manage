@@ -21,6 +21,12 @@ import {
 import { useOptionalAppLock } from "@/features/auth-ui/AppLockGuard";
 import { dismissVirtualKeyboard } from "@/hooks/use-visual-viewport-keyboard";
 import { haptics } from "@/lib/haptics";
+import {
+  DEFAULT_HEIGHT_CM,
+  evaluateBodyMetrics,
+  sanitizeHeightCm,
+  sanitizeWeightKg,
+} from "@/lib/health-engine";
 
 export interface ProfileSettingsPanelProps {
   readonly onCloseParentDrawer?: () => void;
@@ -53,6 +59,9 @@ export function ProfileSettingsPanel({
   const [major, setMajor] = useState(user?.major ?? "Công nghệ thông tin");
   const [cohort, setCohort] = useState(user?.cohort ?? "Sinh viên năm 2");
   const [weightKg, setWeightKg] = useState(String(user?.weightKg ?? 60));
+  const [heightCm, setHeightCm] = useState(
+    String(user?.heightCm ?? DEFAULT_HEIGHT_CM),
+  );
   const [sleepGoalHours, setSleepGoalHours] = useState(
     String(user?.sleepGoalHours ?? 7.5),
   );
@@ -77,6 +86,7 @@ export function ProfileSettingsPanel({
     setMajor(user.major);
     setCohort(user.cohort);
     setWeightKg(String(user.weightKg));
+    setHeightCm(String(user.heightCm ?? DEFAULT_HEIGHT_CM));
     setSleepGoalHours(String(user.sleepGoalHours));
     setWorkoutGoalDays(String(user.workoutGoalDays));
   }, [user]);
@@ -103,14 +113,10 @@ export function ProfileSettingsPanel({
     }
   }, [isAdmin, loadMembers, auth.pendingUsersCount]);
 
-  const parsedWeight = Math.max(
-    30,
-    Math.min(180, Number.parseFloat(weightKg) || 60),
-  );
-  const derivedWaterMl = Math.max(
-    1200,
-    Math.round((parsedWeight * 35) / 50) * 50,
-  );
+  const parsedWeight = sanitizeWeightKg(Number.parseFloat(weightKg));
+  const parsedHeight = sanitizeHeightCm(Number.parseFloat(heightCm));
+  const bodyMetrics = evaluateBodyMetrics(parsedWeight, parsedHeight);
+  const derivedWaterMl = bodyMetrics.baseWaterTargetMl;
 
   const handleSaveProfile = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -124,6 +130,7 @@ export function ProfileSettingsPanel({
         major: major.trim(),
         cohort: cohort.trim(),
         weightKg: parsedWeight,
+        heightCm: parsedHeight,
         sleepGoalHours: Math.max(
           5,
           Math.min(11, Number.parseFloat(sleepGoalHours) || 7.5),
@@ -416,16 +423,44 @@ export function ProfileSettingsPanel({
         </div>
 
         <div className="border-t border-border-glass/60 pt-3">
-          <div className="mb-2.5 flex items-center justify-between">
+          <div className="mb-2.5 flex flex-wrap items-center justify-between gap-1.5">
             <p className="text-[11px] font-bold tracking-wider text-text-muted uppercase">
               Mục tiêu sức khỏe
             </p>
-            <span className="tanage-tabular text-[11.5px] font-semibold text-primary dark:text-accent-lime">
-              Nước: {derivedWaterMl} ml/ngày
+            <span className="tanage-tabular text-[11.5px] font-bold text-sky-600 dark:text-sky-400">
+              Nước: {derivedWaterMl} ml/ngày (tối đa 2000 ml)
             </span>
           </div>
 
-          <div className="grid grid-cols-3 gap-2">
+          <div className="mb-2.5 flex items-center justify-between gap-2 rounded-xl border border-sky-500/25 bg-sky-500/10 px-3 py-2 text-[12px]">
+            <span className="font-semibold text-text-muted">
+              BMI:{" "}
+              <strong className="tanage-tabular text-text-main">
+                {bodyMetrics.bmi.toFixed(1)}
+              </strong>{" "}
+              · {bodyMetrics.label}
+            </span>
+            <span className="tanage-tabular font-semibold text-sky-600 dark:text-sky-300">
+              BSA {bodyMetrics.bsaM2.toFixed(2)} m²
+            </span>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2.5">
+            <label className="block space-y-1">
+              <span className="text-[11.5px] font-semibold text-text-muted">
+                Chiều cao (cm)
+              </span>
+              <input
+                type="number"
+                min={120}
+                max={230}
+                step={0.5}
+                inputMode="decimal"
+                value={heightCm}
+                onChange={(e) => setHeightCm(e.target.value)}
+                className={`${inputCls} tanage-tabular`}
+              />
+            </label>
             <label className="block space-y-1">
               <span className="text-[11.5px] font-semibold text-text-muted">
                 Cân nặng (kg)

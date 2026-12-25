@@ -143,6 +143,7 @@ export function WeeklyReviewDrawer({
   const markReviewedMutation = useMarkWeeklyReportReviewedMutation();
 
   const weightKg = useDeviceSettingsStore((s) => s.weightKg);
+  const heightCm = useDeviceSettingsStore((s) => s.heightCm);
   const waterGoalMl = useDeviceSettingsStore((s) => s.waterGoalMl);
   const sleepGoalHours = useDeviceSettingsStore((s) => s.sleepGoalHours);
   const workoutGoalDays = useDeviceSettingsStore((s) => s.workoutGoalDays);
@@ -206,12 +207,13 @@ export function WeeklyReviewDrawer({
           courses: academicsQuery.data?.courses ?? [],
           tutoringSessions: tutoringQuery.data?.tutoringSessions ?? [],
         },
-        { weightKg, waterGoalMl, sleepGoalHours, workoutGoalDays },
+        { weightKg, heightCm, waterGoalMl, sleepGoalHours, workoutGoalDays },
         { status: "live" },
       ),
     [
       academicsQuery.data?.courses,
       allVitalsQuery.data,
+      heightCm,
       routineQuery.data?.allTimeBlocks,
       sleepGoalHours,
       today,

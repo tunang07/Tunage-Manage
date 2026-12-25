@@ -1,12 +1,16 @@
-import type {
-  D1DatabaseCompat,
-  PushSubscriptionRow,
-  UserRow,
-  WorkerEnv,
+import {
+  computeWorkerBsaWaterTargetMl,
+  type D1DatabaseCompat,
+  type PushSubscriptionRow,
+  type TaskReminderEntityKind,
+  type TaskReminderRow,
+  type UserRow,
+  type WorkerEnv,
 } from "./types";
 import {
   buildDeclarativePushEnvelope,
   sendWebPushMessage,
+  type PushNotificationActionItem,
   type VapidCredentials,
 } from "./web-push";
 
@@ -63,6 +67,66 @@ export interface VnClockParts {
 }
 
 const VN_OFFSET_MS = 7 * 60 * 60 * 1000;
+
+export const WORKER_HYDRATION_WINDOW_START_MIN = 7 * 60; // 07:00 VN
+export const WORKER_HYDRATION_WINDOW_END_MIN = 22 * 60; // 22:00 VN
+export const WORKER_HYDRATION_CHECKPOINTS = [
+  "07:30",
+  "09:30",
+  "11:30",
+  "14:00",
+  "16:30",
+  "19:00",
+  "21:00",
+] as const;
+const WORKER_HYDRATION_CHECKPOINT_SET = new Set<string>(
+  WORKER_HYDRATION_CHECKPOINTS,
+);
+
+export const TASK_PRE_PUSH_ACTIONS: readonly PushNotificationActionItem[] = [
+  { action: "task_okie", title: "🟢 Okie" },
+  { action: "task_snooze", title: "🔴 Hoãn" },
+];
+
+export const TASK_DONE_PUSH_ACTIONS: readonly PushNotificationActionItem[] = [
+  { action: "task_confirm_done", title: "✅ Xác nhận xong" },
+  { action: "task_extend_15", title: "⏳ Thêm 15 phút" },
+];
+
+export const HYDRATION_PUSH_ACTIONS: readonly PushNotificationActionItem[] = [
+  { action: "water_150", title: "💧 150 ml" },
+  { action: "water_250", title: "💧 250 ml" },
+  { action: "water_500", title: "💧 500 ml" },
+];
+
+export function vnDateTimeToEpochMs(
+  dateKey: string,
+  minutesOfDay: number,
+): number {
+  const [y, m, d] = dateKey.split("-").map((v) => Number.parseInt(v, 10));
+  return (
+    Date.UTC(y || 2026, (m || 1) - 1, d || 1, 0, 0, 0) +
+    minutesOfDay * 60_000 -
+    VN_OFFSET_MS
+  );
+}
+
+export function buildTaskReminderId(
+  userId: string,
+  entityKind: TaskReminderEntityKind,
+  entityId: string,
+  dateKey: string,
+): string {
+  return `${userId}:${entityKind}:${entityId}:${dateKey}`;
+}
+
+export function mapReminderEntityKindToTable(
+  entityKind: TaskReminderEntityKind,
+): "timeBlocks" | "courses" | "tutoringSessions" {
+  if (entityKind === "course") return "courses";
+  if (entityKind === "tutoringSession") return "tutoringSessions";
+  return "timeBlocks";
+}
 
 function pad2(n: number): string {
   return String(n).padStart(2, "0");
@@ -208,6 +272,16 @@ export async function dispatchPushToUserDevices(
     readonly kind: string;
     readonly tag?: string;
     readonly entityId?: string;
+    readonly entityKind?: TaskReminderEntityKind;
+    readonly reminderId?: string;
+    readonly dateKey?: string;
+    readonly promptKind?: "hydration" | "task_pre" | "task_done";
+    readonly waterTargetMl?: number;
+    readonly waterCurrentMl?: number;
+    readonly taskTitle?: string;
+    readonly startTimeHm?: string;
+    readonly durationMin?: number;
+    readonly actions?: readonly PushNotificationActionItem[];
     readonly eventId: string;
   },
   nowMs = Date.now(),
@@ -358,7 +432,11 @@ async function sealYesterdaySnapshotForUser(
     }
   }
 
-  const waterTarget = Math.max(1200, Math.round(user.weight_kg * 35) + (workoutDone ? 400 : 0));
+  const waterTarget = computeWorkerBsaWaterTargetMl(
+    user.weight_kg,
+    user.height_cm ?? 170,
+    workoutDone,
+  );
   const scheduleScore = totalTasks > 0 ? Math.round((completedTasks / totalTasks) * 100) : 100;
   const focusScore = Math.min(100, Math.round((focusMinutes / 90) * 100));
   const sleepScore = Math.min(100, Math.round((sleepHours / Math.max(5, user.sleep_goal_hours)) * 100));
@@ -404,6 +482,74 @@ async function sealYesterdaySnapshotForUser(
     .run();
 }
 
+function isEntityCompletedOrMissing(
+  entityKind: TaskReminderEntityKind,
+  entityId: string,
+  dateKey: string,
+  recordMap: ReadonlyMap<string, Record<string, unknown>>,
+): boolean {
+  const table = mapReminderEntityKindToTable(entityKind);
+  const rec = recordMap.get(`${table}:${entityId}`);
+  if (!rec) return true;
+  if (entityKind === "timeBlock") {
+    return rec.completed === true;
+  }
+  if (entityKind === "course") {
+    return rec.lastCheckInDateKey === dateKey;
+  }
+  return rec.status === "completed";
+}
+
+async function upsertPendingTaskReminder(
+  db: D1DatabaseCompat,
+  input: {
+    readonly id: string;
+    readonly userId: string;
+    readonly entityKind: TaskReminderEntityKind;
+    readonly entityId: string;
+    readonly dateKey: string;
+    readonly title: string;
+    readonly subtitle: string;
+    readonly startTimeHm: string;
+    readonly durationMin: number;
+    readonly startAtMs: number;
+    readonly endAtMs: number;
+    readonly nowMs: number;
+  },
+): Promise<void> {
+  await db
+    .prepare(
+      `INSERT OR IGNORE INTO task_reminders (
+        id, user_id, entity_kind, entity_id, date_key,
+        title, subtitle, start_time_hm, duration_min,
+        start_at_ms, end_at_ms, status, snooze_count,
+        snooze_until_ms, followup_sent_at_ms, acked_at_ms,
+        done_notified_at_ms, confirmed_at_ms, created_at, updated_at
+      ) VALUES (
+        ?1, ?2, ?3, ?4, ?5,
+        ?6, ?7, ?8, ?9,
+        ?10, ?11, 'pending_ack', 0,
+        NULL, NULL, NULL,
+        NULL, NULL, ?12, ?12
+      )`,
+    )
+    .bind(
+      input.id,
+      input.userId,
+      input.entityKind,
+      input.entityId,
+      input.dateKey,
+      input.title.slice(0, 180),
+      input.subtitle.slice(0, 220),
+      input.startTimeHm,
+      Math.max(5, Math.min(720, Math.round(input.durationMin))),
+      Math.round(input.startAtMs),
+      Math.round(input.endAtMs),
+      input.nowMs,
+    )
+    .run();
+}
+
 export async function runScheduledCronTick(
   db: D1DatabaseCompat,
   env: WorkerEnv,
@@ -414,11 +560,15 @@ export async function runScheduledCronTick(
   let pushesSent = 0;
   let snapshotsSealed = 0;
 
-  // Cleanup old dedupe keys (> 14 days) once per hour at minute 17
+  // Cleanup old dedupe keys (> 14 days) & old task reminders (> 7 days) once per hour at minute 17
   if (vn.minute === 17) {
     await db
       .prepare("DELETE FROM push_deliveries WHERE sent_at < ?1")
       .bind(nowMs - 14 * 86_400_000)
+      .run();
+    await db
+      .prepare("DELETE FROM task_reminders WHERE created_at < ?1")
+      .bind(nowMs - 7 * 86_400_000)
       .run();
   }
 
@@ -473,6 +623,103 @@ export async function runScheduledCronTick(
       );
       pushesSent += sent;
     }
+  }
+
+  // 1b. Hidden background task countdowns (acknowledged -> running -> done_notified)
+  // Runs even if quiet hours started after the user explicitly tapped "Okie"
+  await db
+    .prepare(
+      `UPDATE task_reminders
+       SET status = 'running', updated_at = ?1
+       WHERE status = 'acknowledged' AND start_at_ms <= ?1 AND end_at_ms > ?1`,
+    )
+    .bind(nowMs)
+    .run();
+
+  const { results: dueHiddenTasks } = await db
+    .prepare(
+      `SELECT * FROM task_reminders
+       WHERE status IN ('acknowledged', 'running')
+         AND end_at_ms <= ?1
+         AND end_at_ms >= ?2`,
+    )
+    .bind(nowMs + 15_000, nowMs - 12 * 3_600_000)
+    .all<TaskReminderRow>();
+
+  for (const task of dueHiddenTasks) {
+    const entityTable = mapReminderEntityKindToTable(task.entity_kind);
+    const existingSync = await db
+      .prepare(
+        `SELECT payload_json FROM sync_records
+         WHERE user_id = ?1 AND entity_table = ?2 AND entity_id = ?3 AND deleted_at IS NULL
+         LIMIT 1`,
+      )
+      .bind(task.user_id, entityTable, task.entity_id)
+      .first<{ readonly payload_json: string }>();
+
+    const parsedRec = existingSync
+      ? safeParseJson<Record<string, unknown>>(existingSync.payload_json)
+      : null;
+    const alreadyDone =
+      !parsedRec ||
+      (task.entity_kind === "timeBlock" && parsedRec.completed === true) ||
+      (task.entity_kind === "course" && parsedRec.lastCheckInDateKey === task.date_key) ||
+      (task.entity_kind === "tutoringSession" && parsedRec.status === "completed");
+
+    if (alreadyDone) {
+      await db
+        .prepare(
+          `UPDATE task_reminders
+           SET status = 'confirmed', confirmed_at_ms = ?1, updated_at = ?1
+           WHERE id = ?2`,
+        )
+        .bind(nowMs, task.id)
+        .run();
+      continue;
+    }
+
+    await db
+      .prepare(
+        `UPDATE task_reminders
+         SET status = 'done_notified', done_notified_at_ms = ?1, updated_at = ?1
+         WHERE id = ?2`,
+      )
+      .bind(nowMs, task.id)
+      .run();
+
+    if (!vapid) continue;
+
+    const { results: userSubs } = await db
+      .prepare("SELECT * FROM push_subscriptions WHERE user_id = ?1")
+      .bind(task.user_id)
+      .all<PushSubscriptionRow>();
+    const activeSubs = userSubs.filter((s) => parsePrefsJson(s.prefs_json).enabled);
+    if (activeSubs.length === 0) continue;
+
+    const targetTab = task.entity_kind === "tutoringSession" ? "tutoring" : "schedule";
+    pushesSent += await dispatchPushToUserDevices(
+      db,
+      vapid,
+      activeSubs,
+      {
+        title: `Đã hoàn thành công việc · ${vn.timeHm}`,
+        body: `Hết ${task.duration_min}p cho "${task.title}". Xác nhận đã kết thúc để tự gạch ngang trong app.`,
+        targetPath: `/?tab=${targetTab}&prompt=task&rid=${encodeURIComponent(task.id)}`,
+        kind: "task_done",
+        tag: `task-done-${task.entity_id}-${task.date_key}`,
+        entityId: task.entity_id,
+        entityKind: task.entity_kind,
+        reminderId: task.id,
+        dateKey: task.date_key,
+        promptKind: "task_done",
+        taskTitle: task.title,
+        startTimeHm: task.start_time_hm,
+        durationMin: task.duration_min,
+        actions: TASK_DONE_PUSH_ACTIONS,
+        eventId: `task-done:${task.id}:${task.end_at_ms}`,
+      },
+      nowMs,
+    );
   }
 
   // 2. Process approved users for Schedule, Deadlines, Health Nudges & Snapshots
@@ -547,10 +794,12 @@ export async function runScheduledCronTick(
     let todayWorkoutDone = false;
     let earliestTomorrowStartMin = 24 * 60;
     let earliestTomorrowLabel = "";
+    const recordMap = new Map<string, Record<string, unknown>>();
 
     for (const row of records) {
       const rec = safeParseJson<Record<string, unknown>>(row.payload_json);
       if (!rec) continue;
+      recordMap.set(`${row.entity_table}:${row.entity_id}`, rec);
 
       if (row.entity_table === "dailyVitals" && rec.dateKey === vn.dateKey) {
         todayWaterMl = Number(rec.waterMl ?? 0) || 0;
@@ -560,26 +809,64 @@ export async function runScheduledCronTick(
       // Courses (University TKB)
       if (row.entity_table === "courses") {
         const startHm = String(rec.startTimeHm ?? "");
+        const endHm = String(rec.endTimeHm ?? "");
         const startMin = parseHmToMin(startHm);
+        const endMinRaw = parseHmToMin(endHm);
+        const durationMin =
+          startMin >= 0 && endMinRaw > startMin
+            ? Math.max(30, Math.min(360, endMinRaw - startMin))
+            : 90;
         const courseLabel = `${String(rec.code ?? "")} ${String(rec.name ?? "")}`.trim();
         const room = String(rec.room ?? "").trim();
+        const checkedToday = rec.lastCheckInDateKey === vn.dateKey;
 
-        if (rec.dayOfWeek === vn.dayOfWeek && startMin >= 0) {
+        if (rec.dayOfWeek === vn.dayOfWeek && startMin >= 0 && !checkedToday) {
           const triggerMin = startMin - prefs.preClassLeadMinutes;
           if (vn.minutesOfDay >= triggerMin && vn.minutesOfDay <= triggerMin + 1) {
             const dedupeKey = `course:${user.id}:${row.entity_id}:${vn.dateKey}`;
             if (await claimDeliveryDedupe(db, dedupeKey, user.id, "class_reminder", nowMs)) {
+              const reminderId = buildTaskReminderId(
+                user.id,
+                "course",
+                row.entity_id,
+                vn.dateKey,
+              );
+              const startAtMs = vnDateTimeToEpochMs(vn.dateKey, startMin);
+              const endAtMs = startAtMs + durationMin * 60_000;
+              const subtitle = room ? `${courseLabel} · Phòng ${room}` : courseLabel;
+              await upsertPendingTaskReminder(db, {
+                id: reminderId,
+                userId: user.id,
+                entityKind: "course",
+                entityId: row.entity_id,
+                dateKey: vn.dateKey,
+                title: courseLabel || "Môn học",
+                subtitle,
+                startTimeHm: startHm,
+                durationMin,
+                startAtMs,
+                endAtMs,
+                nowMs,
+              });
               pushesSent += await dispatchPushToUserDevices(
                 db,
                 vapid,
                 activeSubs,
                 {
                   title: `Sắp vào lớp ${startHm} · còn ${prefs.preClassLeadMinutes}p`,
-                  body: room ? `${courseLabel} · Phòng ${room}` : courseLabel,
-                  targetPath: "/?tab=schedule",
+                  body: `${subtitle} — Bấm Okie để tự đếm ngầm ${durationMin}p hoặc Hoãn.`,
+                  targetPath: `/?tab=schedule&prompt=task&rid=${encodeURIComponent(reminderId)}`,
                   kind: "class_reminder",
                   tag: `course-${row.entity_id}`,
                   entityId: row.entity_id,
+                  entityKind: "course",
+                  reminderId,
+                  dateKey: vn.dateKey,
+                  promptKind: "task_pre",
+                  taskTitle: courseLabel || "Môn học",
+                  startTimeHm: startHm,
+                  durationMin,
+                  actions: TASK_PRE_PUSH_ACTIONS,
                   eventId: dedupeKey,
                 },
                 nowMs,
@@ -598,6 +885,10 @@ export async function runScheduledCronTick(
       if (row.entity_table === "tutoringSessions" && rec.status !== "completed") {
         const startHm = String(rec.startTimeHm ?? "");
         const startMin = parseHmToMin(startHm);
+        const durationMin = Math.max(
+          15,
+          Math.min(480, Number(rec.durationMin ?? 90) || 90),
+        );
         const topic = String(rec.topic ?? "Ca dạy thêm");
 
         if (rec.dateKey === vn.dateKey && startMin >= 0) {
@@ -605,17 +896,48 @@ export async function runScheduledCronTick(
           if (vn.minutesOfDay >= triggerMin && vn.minutesOfDay <= triggerMin + 1) {
             const dedupeKey = `tut:${user.id}:${row.entity_id}:${vn.dateKey}`;
             if (await claimDeliveryDedupe(db, dedupeKey, user.id, "tutoring_reminder", nowMs)) {
+              const reminderId = buildTaskReminderId(
+                user.id,
+                "tutoringSession",
+                row.entity_id,
+                vn.dateKey,
+              );
+              const startAtMs = vnDateTimeToEpochMs(vn.dateKey, startMin);
+              const endAtMs = startAtMs + durationMin * 60_000;
+              const subtitle = `${topic} (${String(rec.mode ?? "Offline")})`;
+              await upsertPendingTaskReminder(db, {
+                id: reminderId,
+                userId: user.id,
+                entityKind: "tutoringSession",
+                entityId: row.entity_id,
+                dateKey: vn.dateKey,
+                title: topic,
+                subtitle,
+                startTimeHm: startHm,
+                durationMin,
+                startAtMs,
+                endAtMs,
+                nowMs,
+              });
               pushesSent += await dispatchPushToUserDevices(
                 db,
                 vapid,
                 activeSubs,
                 {
                   title: `Ca dạy lúc ${startHm} · còn ${prefs.preClassLeadMinutes}p`,
-                  body: `${topic} (${String(rec.mode ?? "Offline")})`,
-                  targetPath: "/?tab=tutoring",
+                  body: `${subtitle} — Bấm Okie để tự đếm ngầm ${durationMin}p hoặc Hoãn.`,
+                  targetPath: `/?tab=tutoring&prompt=task&rid=${encodeURIComponent(reminderId)}`,
                   kind: "tutoring_reminder",
                   tag: `tut-${row.entity_id}`,
                   entityId: row.entity_id,
+                  entityKind: "tutoringSession",
+                  reminderId,
+                  dateKey: vn.dateKey,
+                  promptKind: "task_pre",
+                  taskTitle: topic,
+                  startTimeHm: startHm,
+                  durationMin,
+                  actions: TASK_PRE_PUSH_ACTIONS,
                   eventId: dedupeKey,
                 },
                 nowMs,
@@ -634,6 +956,10 @@ export async function runScheduledCronTick(
       if (row.entity_table === "timeBlocks" && rec.completed !== true) {
         const startHm = String(rec.startTimeHm ?? "");
         const startMin = parseHmToMin(startHm);
+        const durationMin = Math.max(
+          5,
+          Math.min(720, Number(rec.durationMin ?? 60) || 60),
+        );
         const title = String(rec.title ?? "Lịch trình");
         const recurrenceDays = Array.isArray(rec.recurrenceDays) ? rec.recurrenceDays : [];
         const matchesToday =
@@ -646,17 +972,47 @@ export async function runScheduledCronTick(
           if (vn.minutesOfDay >= triggerMin && vn.minutesOfDay <= triggerMin + 1) {
             const dedupeKey = `tb:${user.id}:${row.entity_id}:${vn.dateKey}`;
             if (await claimDeliveryDedupe(db, dedupeKey, user.id, "schedule_reminder", nowMs)) {
+              const reminderId = buildTaskReminderId(
+                user.id,
+                "timeBlock",
+                row.entity_id,
+                vn.dateKey,
+              );
+              const startAtMs = vnDateTimeToEpochMs(vn.dateKey, startMin);
+              const endAtMs = startAtMs + durationMin * 60_000;
+              await upsertPendingTaskReminder(db, {
+                id: reminderId,
+                userId: user.id,
+                entityKind: "timeBlock",
+                entityId: row.entity_id,
+                dateKey: vn.dateKey,
+                title,
+                subtitle: String(rec.note ?? "Lịch trình cá nhân"),
+                startTimeHm: startHm,
+                durationMin,
+                startAtMs,
+                endAtMs,
+                nowMs,
+              });
               pushesSent += await dispatchPushToUserDevices(
                 db,
                 vapid,
                 activeSubs,
                 {
                   title: `Nhắc lịch ${startHm} · còn ${prefs.preClassLeadMinutes}p`,
-                  body: title,
-                  targetPath: "/?tab=schedule",
+                  body: `${title} — Bấm Okie để tự đếm ngầm ${durationMin}p hoặc Hoãn.`,
+                  targetPath: `/?tab=schedule&prompt=task&rid=${encodeURIComponent(reminderId)}`,
                   kind: "schedule_reminder",
                   tag: `tb-${row.entity_id}`,
                   entityId: row.entity_id,
+                  entityKind: "timeBlock",
+                  reminderId,
+                  dateKey: vn.dateKey,
+                  promptKind: "task_pre",
+                  taskTitle: title,
+                  startTimeHm: startHm,
+                  durationMin,
+                  actions: TASK_PRE_PUSH_ACTIONS,
                   eventId: dedupeKey,
                 },
                 nowMs,
@@ -712,20 +1068,143 @@ export async function runScheduledCronTick(
       }
     }
 
-    // 2b. Smart Health Push — Hydration Pace Check (10:30, 14:30, 17:30, 20:00 VN)
+    // 2a-bis. Unacknowledged Pre-Reminder Follow-up (1x at start - 5 min) & Snoozed Re-Reminders
+    const { results: unackedFollowups } = await db
+      .prepare(
+        `SELECT * FROM task_reminders
+         WHERE user_id = ?1
+           AND date_key = ?2
+           AND status = 'pending_ack'
+           AND followup_sent_at_ms IS NULL
+           AND start_at_ms - 5 * 60000 <= ?3
+           AND start_at_ms + 2 * 60000 >= ?3`,
+      )
+      .bind(user.id, vn.dateKey, nowMs)
+      .all<TaskReminderRow>();
+
+    for (const row of unackedFollowups) {
+      if (isEntityCompletedOrMissing(row.entity_kind, row.entity_id, row.date_key, recordMap)) {
+        await db
+          .prepare("UPDATE task_reminders SET status = 'dismissed', updated_at = ?1 WHERE id = ?2")
+          .bind(nowMs, row.id)
+          .run();
+        continue;
+      }
+
+      await db
+        .prepare(
+          "UPDATE task_reminders SET followup_sent_at_ms = ?1, updated_at = ?1 WHERE id = ?2",
+        )
+        .bind(nowMs, row.id)
+        .run();
+
+      const targetTab = row.entity_kind === "tutoringSession" ? "tutoring" : "schedule";
+      pushesSent += await dispatchPushToUserDevices(
+        db,
+        vapid,
+        activeSubs,
+        {
+          title: `Chưa xác nhận · ${row.start_time_hm} sắp bắt đầu`,
+          body: `${row.title} — Bấm Okie để bắt đầu đếm ngầm ${row.duration_min}p hoặc Hoãn.`,
+          targetPath: `/?tab=${targetTab}&prompt=task&rid=${encodeURIComponent(row.id)}`,
+          kind:
+            row.entity_kind === "course"
+              ? "class_reminder"
+              : row.entity_kind === "tutoringSession"
+                ? "tutoring_reminder"
+                : "schedule_reminder",
+          tag: `followup-${row.entity_id}`,
+          entityId: row.entity_id,
+          entityKind: row.entity_kind,
+          reminderId: row.id,
+          dateKey: row.date_key,
+          promptKind: "task_pre",
+          taskTitle: row.title,
+          startTimeHm: row.start_time_hm,
+          durationMin: row.duration_min,
+          actions: TASK_PRE_PUSH_ACTIONS,
+          eventId: `followup:${row.id}:${nowMs}`,
+        },
+        nowMs,
+      );
+    }
+
+    const { results: dueSnoozed } = await db
+      .prepare(
+        `SELECT * FROM task_reminders
+         WHERE user_id = ?1
+           AND status = 'snoozed'
+           AND snooze_until_ms IS NOT NULL
+           AND snooze_until_ms <= ?2`,
+      )
+      .bind(user.id, nowMs + 15_000)
+      .all<TaskReminderRow>();
+
+    for (const row of dueSnoozed) {
+      if (
+        isEntityCompletedOrMissing(row.entity_kind, row.entity_id, row.date_key, recordMap) ||
+        nowMs > row.end_at_ms
+      ) {
+        await db
+          .prepare("UPDATE task_reminders SET status = 'dismissed', snooze_until_ms = NULL, updated_at = ?1 WHERE id = ?2")
+          .bind(nowMs, row.id)
+          .run();
+        continue;
+      }
+
+      await db
+        .prepare(
+          `UPDATE task_reminders
+           SET status = 'pending_ack', snooze_until_ms = NULL, followup_sent_at_ms = ?1, updated_at = ?1
+           WHERE id = ?2`,
+        )
+        .bind(nowMs, row.id)
+        .run();
+
+      const targetTab = row.entity_kind === "tutoringSession" ? "tutoring" : "schedule";
+      pushesSent += await dispatchPushToUserDevices(
+        db,
+        vapid,
+        activeSubs,
+        {
+          title: `Nhắc lại (${row.start_time_hm}) · ${vn.timeHm}`,
+          body: `${row.title} — Bấm Okie để chạy đếm ngầm ${row.duration_min}p hoặc Hoãn để bỏ qua.`,
+          targetPath: `/?tab=${targetTab}&prompt=task&rid=${encodeURIComponent(row.id)}`,
+          kind:
+            row.entity_kind === "course"
+              ? "class_reminder"
+              : row.entity_kind === "tutoringSession"
+                ? "tutoring_reminder"
+                : "schedule_reminder",
+          tag: `snooze-${row.entity_id}`,
+          entityId: row.entity_id,
+          entityKind: row.entity_kind,
+          reminderId: row.id,
+          dateKey: row.date_key,
+          promptKind: "task_pre",
+          taskTitle: row.title,
+          startTimeHm: row.start_time_hm,
+          durationMin: row.duration_min,
+          actions: TASK_PRE_PUSH_ACTIONS,
+          eventId: `snooze:${row.id}:${row.snooze_count}:${nowMs}`,
+        },
+        nowMs,
+      );
+    }
+
+    // 2b. Smart Health Push — Hydration (STRICT 07:00 – 22:00 VN, 7 physiological checkpoints)
     if (prefs.healthNudgesEnabled) {
-      const hydrationCheckpoints: Record<string, number> = {
-        "10:30": 0.3,
-        "14:30": 0.55,
-        "17:30": 0.78,
-        "20:00": 0.92,
-      };
-      const expectedRatio = hydrationCheckpoints[vn.timeHm];
-      if (expectedRatio !== undefined) {
-        const waterTarget =
-          Math.max(1200, Math.round(user.weight_kg * 35)) + (todayWorkoutDone ? 400 : 0);
-        const expectedMl = Math.round(waterTarget * expectedRatio);
-        if (todayWaterMl + 250 < expectedMl) {
+      const inHydrationWindow =
+        vn.minutesOfDay >= WORKER_HYDRATION_WINDOW_START_MIN &&
+        vn.minutesOfDay <= WORKER_HYDRATION_WINDOW_END_MIN;
+      if (inHydrationWindow && WORKER_HYDRATION_CHECKPOINT_SET.has(vn.timeHm)) {
+        const waterTarget = computeWorkerBsaWaterTargetMl(
+          user.weight_kg,
+          user.height_cm ?? 170,
+          todayWorkoutDone,
+        );
+        const remainingMl = Math.max(0, waterTarget - todayWaterMl);
+        if (remainingMl > 0) {
           const dedupeKey = `water:${user.id}:${vn.dateKey}:${vn.timeHm}`;
           if (await claimDeliveryDedupe(db, dedupeKey, user.id, "health_hydration", nowMs)) {
             pushesSent += await dispatchPushToUserDevices(
@@ -734,10 +1213,15 @@ export async function runScheduledCronTick(
               activeSubs,
               {
                 title: `Nhắc uống nước · ${vn.timeHm}`,
-                body: `Hôm nay mới ${todayWaterMl}/${waterTarget}ml. Uống thêm 1 cốc 250ml để giữ tỉnh táo nhé.`,
-                targetPath: "/?tab=routine",
+                body: `Đã uống ${todayWaterMl}/${waterTarget} ml — còn lại ${remainingMl} ml hôm nay. Chọn mức nước bạn vừa uống:`,
+                targetPath: "/?tab=routine&prompt=hydration",
                 kind: "health_hydration",
                 tag: `water-${vn.dateKey}`,
+                dateKey: vn.dateKey,
+                promptKind: "hydration",
+                waterTargetMl: waterTarget,
+                waterCurrentMl: todayWaterMl,
+                actions: HYDRATION_PUSH_ACTIONS,
                 eventId: dedupeKey,
               },
               nowMs,

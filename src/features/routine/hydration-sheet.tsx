@@ -45,6 +45,8 @@ export function HydrationSheet({
     vitals.drinkLogs,
   );
   const logs = vitals.drinkLogs ?? [];
+  const remainingMl = Math.max(0, targetMl - vitals.waterMl);
+  const nextRemainingMl = Math.max(0, remainingMl - preview.effectiveMl);
 
   const handleSelectKind = (kind: HydrationDrinkType) => {
     haptics.tick();
@@ -74,12 +76,17 @@ export function HydrationSheet({
         {/* Compact Today Summary */}
         <div className="tanage-tint-sky flex items-center justify-between rounded-2xl border px-3.5 py-2.5">
           <div>
-            <p className="tanage-tabular text-[16px] font-extrabold text-text-main">
+            <p className="tanage-tabular text-[16px] font-extrabold text-sky-600 dark:text-sky-400">
               {vitals.waterMl} / {targetMl} ml
+            </p>
+            <p className="tanage-tabular text-[11.5px] font-semibold text-sky-600 dark:text-sky-300">
+              {remainingMl > 0
+                ? `Còn lại ${remainingMl} ml · sau khi chọn còn ${nextRemainingMl} ml`
+                : "Đã hoàn thành mục tiêu hôm nay"}
             </p>
             {workoutBonusApplied && (
               <p className="text-[11px] text-text-muted">
-                Đã cộng +400 ml cho ngày có vận động
+                Đã cộng +200 ml vận động (giữ trần tối đa 2000 ml)
               </p>
             )}
           </div>
@@ -137,7 +144,7 @@ export function HydrationSheet({
             <p className="text-[12px] font-semibold text-text-muted">
               Dung tích (ml)
             </p>
-            <span className="tanage-tabular text-[12px] font-semibold text-primary dark:text-accent-lime">
+            <span className="tanage-tabular text-[12px] font-semibold text-sky-600 dark:text-sky-400">
               Bù nước: +{preview.effectiveMl} ml
               {preview.caffeineMg > 0 ? ` · +${preview.caffeineMg} mg` : ""}
             </span>
@@ -154,11 +161,11 @@ export function HydrationSheet({
                 className={cn(
                   "tanage-chrome tanage-tabular min-h-[40px] rounded-xl border text-[13px] font-bold active:scale-95",
                   volumeMl === vol
-                    ? "border-accent-lime bg-accent-lime text-accent-lime-foreground"
-                    : "border-border-glass bg-surface-subtle/50 text-text-main",
+                    ? "border-sky-500 bg-sky-500/20 text-sky-600 dark:text-sky-300"
+                    : "border-sky-500/25 bg-surface-subtle/50 text-sky-600 dark:text-sky-400",
                 )}
               >
-                {vol}
+                {vol} ml
               </button>
             ))}
           </div>

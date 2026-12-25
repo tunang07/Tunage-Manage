@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
 import {
   aggregateWeeklyReport,
@@ -7,18 +8,76 @@ import {
 import {
   computeDrinkHydrationAndCaffeine,
   computeDynamicWaterTargetMl,
+  computeHydrationPace,
   computeSleepHoursFromHm,
   computeTomorrowBedtimeAdvice,
+  evaluateBodyMetrics,
   evaluateCaffeineStatus,
+  isWithinHydrationWindowVN,
 } from "../src/lib/health-engine";
+import { createWorkerApiApp } from "../worker/app";
+import {
+  buildTaskReminderId,
+  runScheduledCronTick,
+  vnDateTimeToEpochMs,
+} from "../worker/cron-engine";
 import {
   hashPasswordSecure,
   verifyPasswordSecure,
 } from "../worker/crypto";
 import {
+  computeWorkerBsaWaterTargetMl,
+  type D1DatabaseCompat,
+  type D1PreparedStatementCompat,
+  type WorkerEnv,
+} from "../worker/types";
+import {
+  buildDeclarativePushEnvelope,
   buildVapidAuthorizationHeader,
   encryptWebPushPayloadRfc8291,
 } from "../worker/web-push";
+
+function createTestD1(): D1DatabaseCompat {
+  const sqlite = new DatabaseSync(":memory:");
+  sqlite.exec("PRAGMA foreign_keys = ON;");
+
+  const makeStmt = (
+    query: string,
+    params: readonly unknown[] = [],
+  ): D1PreparedStatementCompat => ({
+    bind(...values: unknown[]) {
+      return makeStmt(query, values);
+    },
+    async first<T = Record<string, unknown>>(colName?: string): Promise<T | null> {
+      const stmt = sqlite.prepare(query);
+      const row = stmt.get(...(params as never[])) as Record<string, unknown> | undefined;
+      if (!row) return null;
+      if (colName) return (row[colName] as T) ?? null;
+      return row as T;
+    },
+    async all<T = Record<string, unknown>>(): Promise<{ readonly results: T[] }> {
+      const stmt = sqlite.prepare(query);
+      return { results: stmt.all(...(params as never[])) as T[] };
+    },
+    async run() {
+      const stmt = sqlite.prepare(query);
+      const info = stmt.run(...(params as never[]));
+      return {
+        success: true,
+        meta: {
+          changes: Number(info.changes ?? 0),
+          last_row_id: Number(info.lastInsertRowid ?? 0),
+        },
+      };
+    },
+  });
+
+  return {
+    prepare(query: string) {
+      return makeStmt(query);
+    },
+  };
+}
 
 function bytesToBase64Url(bytes: Uint8Array): string {
   return Buffer.from(bytes)
@@ -109,12 +168,33 @@ describe("5. Worker Security Crypto, Pure Web Crypto RFC 8291/8292 Push, Health 
     assert.equal(jwt.split(".").length, 3);
   });
 
-  it("calculates dynamic water target, caffeine cutoff warning, and tomorrow-class-aware 90-min sleep cycles", () => {
-    // 62 kg * 35 = 2170 -> rounded to 2150; +400 on workout day = 2550
-    const restTarget = computeDynamicWaterTargetMl(62, false);
-    const workoutTarget = computeDynamicWaterTargetMl(62, true);
-    assert.equal(restTarget, 2150);
-    assert.equal(workoutTarget, 2550);
+  it("calculates BSA height+weight water target capped <= 2000ml, BMI, 07:00-22:00 window, caffeine cutoff, and 90-min sleep cycles", () => {
+    // 70 kg, 170 cm -> Mosteller BSA = sqrt(11900/3600) = 1.818 -> 1800 ml (NOT 2450 ml!)
+    const metrics70 = evaluateBodyMetrics(70, 170);
+    assert.equal(metrics70.baseWaterTargetMl, 1800);
+    assert.equal(metrics70.bmi, 24.2);
+    assert.equal(metrics70.category, "overweight_mild");
+    assert.equal(computeDynamicWaterTargetMl(70, false, { heightCm: 170 }), 1800);
+    // Workout day adds +200 ml but strictly capped <= 2000 ml
+    assert.equal(computeDynamicWaterTargetMl(70, true, { heightCm: 170 }), 2000);
+    // Heavy tall user (95 kg, 185 cm) is strictly capped at 2000 ml on both rest & workout days
+    assert.equal(computeDynamicWaterTargetMl(95, false, { heightCm: 185 }), 2000);
+    assert.equal(computeDynamicWaterTargetMl(95, true, { heightCm: 185 }), 2000);
+    // Worker formula matches client formula identically
+    assert.equal(computeWorkerBsaWaterTargetMl(70, 170, false), 1800);
+    assert.equal(computeWorkerBsaWaterTargetMl(70, 170, true), 2000);
+    assert.equal(computeWorkerBsaWaterTargetMl(50, 160, false), 1500);
+
+    // Hydration window strictly 07:00 – 22:00 (never after midnight!)
+    assert.equal(isWithinHydrationWindowVN(0 * 60 + 30), false);
+    assert.equal(isWithinHydrationWindowVN(6 * 60 + 59), false);
+    assert.equal(isWithinHydrationWindowVN(7 * 60), true);
+    assert.equal(isWithinHydrationWindowVN(22 * 60), true);
+    assert.equal(isWithinHydrationWindowVN(22 * 60 + 1), false);
+
+    const afterMidnightPace = computeHydrationPace(800, 1800, 23 * 60 + 30);
+    assert.equal(afterMidnightPace.status, "resting");
+    assert.equal(afterMidnightPace.remainingMl, 1000);
 
     const coffee = computeDrinkHydrationAndCaffeine("coffee", 250);
     assert.equal(coffee.effectiveMl, 200); // 80% hydration factor
@@ -267,5 +347,197 @@ describe("5. Worker Security Crypto, Pure Web Crypto RFC 8291/8292 Push, Health 
     assert.equal(report.avgWaterMl, 2500);
     assert.equal(report.sealedDaysCount, 1);
     assert.equal(report.focusByContext[0]?.label, "INT2204 · OOP");
+  });
+
+  it("handles profile heightCm, water quick-log subtraction, Okie/Hoan snooze, hidden countdown & confirm auto-strikethrough end-to-end", async () => {
+    const db = createTestD1();
+    const pepper = "test-pepper-hydration-reminders";
+    const password = "StrongPassword!2026";
+    const adminHash = await hashPasswordSecure(password, pepper);
+    const env: WorkerEnv = {
+      DB: db,
+      ADMIN_EMAIL: "admin@tanage.test",
+      ADMIN_DISPLAY_NAME: "Tuấn Anh",
+      ADMIN_PASSWORD_HASH: adminHash,
+      PASSWORD_PEPPER: pepper,
+      SESSION_SECRET: "session-secret-reminders",
+    };
+
+    const app = createWorkerApiApp(env);
+    const origin = "https://tanage.test";
+
+    const api = (
+      path: string,
+      opts: { method?: string; cookie?: string | null; body?: unknown } = {},
+    ) => {
+      const headers = new Headers({ origin });
+      if (opts.cookie) headers.set("cookie", opts.cookie);
+      if (opts.body !== undefined) headers.set("content-type", "application/json");
+      return app.fetch(
+        new Request(`${origin}${path}`, {
+          method: opts.method ?? "GET",
+          headers,
+          body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+        }),
+      );
+    };
+
+    // 1. Login & update profile with 170cm + 70kg -> waterGoalMl becomes 1800 ml
+    const loginRes = await api("/api/auth/login", {
+      method: "POST",
+      body: { email: "admin@tanage.test", password },
+    });
+    assert.equal(loginRes.status, 200);
+    const cookieMatch = /tanage_sid=([^;]+)/.exec(loginRes.headers.get("set-cookie") ?? "");
+    const cookie = cookieMatch ? `tanage_sid=${cookieMatch[1]}` : null;
+    assert.ok(cookie);
+
+    const profRes = await api("/api/auth/profile", {
+      method: "PATCH",
+      cookie,
+      body: { weightKg: 70, heightCm: 170 },
+    });
+    assert.equal(profRes.status, 200);
+    const profJson = (await profRes.json()) as {
+      readonly user: { readonly heightCm: number; readonly weightKg: number; readonly waterGoalMl: number };
+    };
+    assert.equal(profJson.user.heightCm, 170);
+    assert.equal(profJson.user.weightKg, 70);
+    assert.equal(profJson.user.waterGoalMl, 1800);
+
+    // 2. Quick water action logs +250 ml and subtracts remaining -> 1550 ml
+    const waterActionRes = await api("/api/v1/push/action", {
+      method: "POST",
+      cookie,
+      body: { type: "water_log", volumeMl: 250, dateKey: "2026-12-25" },
+    });
+    assert.equal(waterActionRes.status, 200);
+    const waterJson = (await waterActionRes.json()) as {
+      readonly waterMl: number;
+      readonly targetMl: number;
+      readonly remainingMl: number;
+    };
+    assert.equal(waterJson.waterMl, 250);
+    assert.equal(waterJson.targetMl, 1800);
+    assert.equal(waterJson.remainingMl, 1550);
+
+    // 3. Push a TimeBlock (09:00, 60m) and run hidden countdown lifecycle
+    const syncPushRes = await api("/api/v1/sync/push", {
+      method: "POST",
+      cookie,
+      body: {
+        operations: [
+          {
+            opId: "op-tb-1",
+            entityTable: "timeBlocks",
+            entityId: "tb-focus-1",
+            operation: "CREATE",
+            clientTimestamp: Date.now(),
+            payload: {
+              id: "tb-focus-1",
+              dateKey: "2026-12-25",
+              order: 0,
+              startTimeHm: "09:00",
+              durationMin: 60,
+              title: "Ôn giải thuật",
+              category: "study",
+              completed: false,
+            },
+          },
+        ],
+      },
+    });
+    assert.equal(syncPushRes.status, 200);
+
+    // Insert pending_ack reminder (simulating 08:30 pre-reminder)
+    const reminderId = buildTaskReminderId("admin-primary", "timeBlock", "tb-focus-1", "2026-12-25");
+    const startMs = vnDateTimeToEpochMs("2026-12-25", 9 * 60);
+    const endMs = startMs + 60 * 60_000;
+    await db
+      .prepare(
+        `INSERT INTO task_reminders (
+          id, user_id, entity_kind, entity_id, date_key,
+          title, subtitle, start_time_hm, duration_min,
+          start_at_ms, end_at_ms, status, snooze_count, created_at, updated_at
+        ) VALUES (?1, 'admin-primary', 'timeBlock', 'tb-focus-1', '2026-12-25',
+          'Ôn giải thuật', 'Lịch trình cá nhân', '09:00', 60, ?2, ?3, 'pending_ack', 0, ?4, ?4)`,
+      )
+      .bind(reminderId, startMs, endMs, startMs - 30 * 60_000)
+      .run();
+
+    // User taps "Okie" -> status becomes acknowledged/running
+    const okieRes = await api("/api/v1/push/action", {
+      method: "POST",
+      cookie,
+      body: { type: "task_okie", reminderId },
+    });
+    assert.equal(okieRes.status, 200);
+    const okieJson = (await okieRes.json()) as { readonly reminder: { readonly status: string } };
+    assert.ok(
+      okieJson.reminder.status === "acknowledged" || okieJson.reminder.status === "running",
+    );
+
+    // Cron runs at 10:00 VN (endMs) -> silently transitions to done_notified
+    await runScheduledCronTick(db, env, endMs);
+    const doneRow = await db
+      .prepare("SELECT status FROM task_reminders WHERE id = ?1")
+      .bind(reminderId)
+      .first<{ readonly status: string }>();
+    assert.equal(doneRow?.status, "done_notified");
+
+    // User taps "Thêm 15 phút" -> extends end_at_ms by 15m and returns to running
+    const extRes = await api("/api/v1/push/action", {
+      method: "POST",
+      cookie,
+      body: { type: "task_extend", reminderId, extraMinutes: 15 },
+    });
+    assert.equal(extRes.status, 200);
+    const extJson = (await extRes.json()) as {
+      readonly reminder: { readonly status: string; readonly endAtMs: number };
+    };
+    assert.equal(extJson.reminder.status, "running");
+    assert.ok(extJson.reminder.endAtMs >= endMs + 15 * 60_000);
+
+    // User taps "Xác nhận xong" -> marks reminder confirmed AND sets timeBlock.completed = true
+    const confirmRes = await api("/api/v1/push/action", {
+      method: "POST",
+      cookie,
+      body: { type: "task_confirm_done", reminderId },
+    });
+    assert.equal(confirmRes.status, 200);
+    const confirmJson = (await confirmRes.json()) as {
+      readonly entityUpdated: boolean;
+      readonly reminder: { readonly status: string };
+    };
+    assert.equal(confirmJson.entityUpdated, true);
+    assert.equal(confirmJson.reminder.status, "confirmed");
+
+    const tbRow = await db
+      .prepare(
+        "SELECT payload_json FROM sync_records WHERE user_id = 'admin-primary' AND entity_table = 'timeBlocks' AND entity_id = 'tb-focus-1'",
+      )
+      .first<{ readonly payload_json: string }>();
+    assert.ok(tbRow);
+    const tbObj = JSON.parse(tbRow.payload_json) as { readonly completed: boolean };
+    assert.equal(tbObj.completed, true);
+
+    // Verify Declarative Push Envelope preserves action buttons cleanly
+    const envJson = JSON.parse(
+      buildDeclarativePushEnvelope({
+        title: "Nhắc uống nước · 09:30",
+        body: "Còn 1550 ml hôm nay",
+        appOrigin: origin,
+        targetPath: "/?tab=routine&prompt=hydration",
+        kind: "health_hydration",
+        eventId: "ev-1",
+        actions: [
+          { action: "water_150", title: "💧 150 ml" },
+          { action: "water_250", title: "💧 250 ml" },
+          { action: "water_500", title: "💧 500 ml" },
+        ],
+      }),
+    ) as { readonly notification: { readonly actions: readonly { readonly action: string }[] } };
+    assert.equal(envJson.notification.actions.length, 3);
+    assert.equal(envJson.notification.actions[1]?.action, "water_250");
   });
 });

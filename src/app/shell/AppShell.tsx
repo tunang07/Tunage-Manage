@@ -21,7 +21,7 @@ import {
   WifiOff,
   X,
 } from "lucide-react";
-import { Toaster } from "sonner";
+import { Toaster, toast } from "sonner";
 import { cloudAuth, useCloudAuth } from "@/auth/cloud-auth";
 import { InAppBrowserBanner } from "@/app/shell/InAppBrowserBanner";
 import { ShellErrorBoundary } from "@/app/shell/ShellErrorBoundary";
@@ -51,6 +51,11 @@ import type {
 } from "@/components/ui/spotlight-search-sheet";
 import { BotMascot } from "@/features/chat/BotMascot";
 import {
+  InteractiveReminderBanner,
+  REMINDERS_REFRESH_EVENT,
+  type InteractiveReminderPromptTrigger,
+} from "@/features/push-ui/InteractiveReminderBanner";
+import {
   dismissVirtualKeyboard,
   useVisualViewportKeyboard,
 } from "@/hooks/use-visual-viewport-keyboard";
@@ -68,8 +73,10 @@ import {
 import { usePWALifecycle } from "@/pwa/PWALifecycleProvider";
 import type {
   SwAdminPendingUpdateMessage,
+  SwPushActionSyncMessage,
   SwPushNavigateMessage,
 } from "@/pwa/pwa-types";
+import { foregroundSyncEngine } from "@/sync/foreground-sync";
 import { useTheme } from "@/pwa/theme";
 import { useWeeklyReportsQuery } from "@/queries/use-routine-queries";
 import { useSyncTelemetry } from "@/queries/use-sync-telemetry";
@@ -375,6 +382,12 @@ function AppShellInner({ shellRootRef }: AppShellInnerProps) {
     };
   }, [auth.phase, auth.user?.role]);
 
+  const [externalReminderPrompt, setExternalReminderPrompt] =
+    useState<InteractiveReminderPromptTrigger | null>(null);
+  const consumeExternalReminderPrompt = useCallback(() => {
+    setExternalReminderPrompt(null);
+  }, []);
+
   const applyDeepLinkFromSearch = useCallback(
     (rawSearch: string) => {
       const params = new URLSearchParams(rawSearch);
@@ -388,6 +401,17 @@ function AppShellInner({ shellRootRef }: AppShellInnerProps) {
       } else if (openTarget === "profile") {
         setSettingsOpen(true, "profile");
       }
+
+      const promptTarget = params.get("prompt");
+      if (promptTarget === "hydration") {
+        setExternalReminderPrompt({ kind: "hydration", nonce: Date.now() });
+      } else if (promptTarget === "task") {
+        setExternalReminderPrompt({
+          kind: "task",
+          reminderId: params.get("rid") ?? undefined,
+          nonce: Date.now(),
+        });
+      }
     },
     [setSettingsOpen, setWeeklyReviewOpen],
   );
@@ -396,7 +420,12 @@ function AppShellInner({ shellRootRef }: AppShellInnerProps) {
     const normalized = parseTabFromSearch(window.location.search);
     applyDeepLinkFromSearch(window.location.search);
     const params = new URLSearchParams(window.location.search);
-    if (params.get("tab") !== normalized || params.has("open")) {
+    if (
+      params.get("tab") !== normalized ||
+      params.has("open") ||
+      params.has("prompt") ||
+      params.has("rid")
+    ) {
       window.history.replaceState(
         window.history.state,
         "",
@@ -443,12 +472,26 @@ function AppShellInner({ shellRootRef }: AppShellInnerProps) {
       const raw = event.data as
         | Partial<SwPushNavigateMessage>
         | Partial<SwAdminPendingUpdateMessage>
+        | Partial<SwPushActionSyncMessage>
         | null;
       if (!raw || typeof raw.type !== "string") return;
 
       if (raw.type === "TANAGE_ADMIN_PENDING_UPDATE") {
         if (cloudAuth.getSnapshot().user?.role === "admin") {
           void cloudAuth.refreshSession();
+        }
+        return;
+      }
+
+      if (raw.type === "TANAGE_PUSH_ACTION_SYNC") {
+        if (raw.needsPull) {
+          void foregroundSyncEngine.flushOutbox("sse-push");
+        }
+        if (raw.refreshReminders) {
+          window.dispatchEvent(new Event(REMINDERS_REFRESH_EVENT));
+        }
+        if (typeof raw.toastMessage === "string" && raw.toastMessage.trim()) {
+          toast.success(raw.toastMessage);
         }
         return;
       }
@@ -782,6 +825,11 @@ function AppShellInner({ shellRootRef }: AppShellInnerProps) {
               </span>
             )}
           </div>
+
+          <InteractiveReminderBanner
+            externalPrompt={externalReminderPrompt}
+            onConsumeExternalPrompt={consumeExternalReminderPrompt}
+          />
 
           <div className="tanage-tab-transition-surface">
             <ShellErrorBoundary resetKey={activeTab}>

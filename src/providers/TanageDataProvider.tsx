@@ -181,6 +181,7 @@ export function TanageDataProvider({ children }: TanageDataProviderProps) {
         },
         {
           weightKg: settings.weightKg,
+          heightCm: settings.heightCm,
           waterGoalMl: settings.waterGoalMl,
           sleepGoalHours: settings.sleepGoalHours,
           workoutGoalDays: settings.workoutGoalDays,
