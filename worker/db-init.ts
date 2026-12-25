@@ -160,6 +160,7 @@ const SCHEMA_STATEMENTS: readonly string[] = [
 ];
 
 let schemaBootedForDb: WeakSet<object> = new WeakSet();
+let adminEnsuredForDb: WeakSet<object> = new WeakSet();
 
 export async function ensureD1SchemaAndAdmin(
   db: D1DatabaseCompat,
@@ -203,6 +204,10 @@ export async function ensureD1SchemaAndAdmin(
     return;
   }
 
+  if (adminEnsuredForDb.has(db as unknown as object)) {
+    return;
+  }
+
   const existing = await db
     .prepare("SELECT id, role, status FROM users WHERE email = ?1 LIMIT 1")
     .bind(adminEmail)
@@ -234,4 +239,5 @@ export async function ensureD1SchemaAndAdmin(
       .bind(now, existing.id)
       .run();
   }
+  adminEnsuredForDb.add(db as unknown as object);
 }

@@ -20,7 +20,6 @@ import {
   buildTaskReminderId,
   resolvePushActionSecret,
   runScheduledCronTick,
-  vnDateTimeToEpochMs,
 } from "../worker/cron-engine";
 import {
   hashPasswordSecure,
@@ -452,9 +451,9 @@ describe("5. Worker Security Crypto, Pure Web Crypto RFC 8291/8292 Push, Health 
     });
     assert.equal(syncPushRes.status, 200);
 
-    // Insert pending_ack reminder (simulating 08:30 pre-reminder)
+    // Insert pending_ack reminder in the future (20m from now, 60m duration)
     const reminderId = buildTaskReminderId("admin-primary", "timeBlock", "tb-focus-1", "2026-12-25");
-    const startMs = vnDateTimeToEpochMs("2026-12-25", 9 * 60);
+    const startMs = Date.now() + 20 * 60_000;
     const endMs = startMs + 60 * 60_000;
     await db
       .prepare(
@@ -468,7 +467,7 @@ describe("5. Worker Security Crypto, Pure Web Crypto RFC 8291/8292 Push, Health 
       .bind(reminderId, startMs, endMs, startMs - 30 * 60_000)
       .run();
 
-    // User taps "Okie" -> status becomes acknowledged/running
+    // User taps "Okie" -> status becomes acknowledged
     const okieRes = await api("/api/v1/push/action", {
       method: "POST",
       cookie,
@@ -476,11 +475,29 @@ describe("5. Worker Security Crypto, Pure Web Crypto RFC 8291/8292 Push, Health 
     });
     assert.equal(okieRes.status, 200);
     const okieJson = (await okieRes.json()) as { readonly reminder: { readonly status: string } };
-    assert.ok(
-      okieJson.reminder.status === "acknowledged" || okieJson.reminder.status === "running",
-    );
+    assert.equal(okieJson.reminder.status, "acknowledged");
 
-    // Cron runs at 10:00 VN (endMs) -> silently transitions to done_notified
+    // Verify `quick-context` with a `task_pre` token now reports `alreadyHandled: true` ("Okie")
+    const preToken = await signPushActionToken(
+      {
+        u: "admin-primary",
+        k: "task_pre",
+        r: reminderId,
+        d: "2026-12-25",
+        exp: Date.now() + 3_600_000,
+      },
+      resolvePushActionSecret(env),
+    );
+    const preQcRes = await api(`/api/v1/push/quick-context?token=${encodeURIComponent(preToken)}`);
+    assert.equal(preQcRes.status, 200);
+    const preQcJson = (await preQcRes.json()) as {
+      readonly alreadyHandled?: boolean;
+      readonly handledLabel?: string;
+    };
+    assert.equal(preQcJson.alreadyHandled, true);
+    assert.equal(preQcJson.handledLabel, "Okie");
+
+    // Cron runs at endMs -> silently transitions to done_notified
     await runScheduledCronTick(db, env, endMs);
     const doneRow = await db
       .prepare("SELECT status FROM task_reminders WHERE id = ?1")
@@ -524,14 +541,15 @@ describe("5. Worker Security Crypto, Pure Web Crypto RFC 8291/8292 Push, Health 
     const tbObj = JSON.parse(tbRow.payload_json) as { readonly completed: boolean };
     assert.equal(tbObj.completed, true);
 
-    // Verify Declarative Push Envelope preserves action buttons cleanly
+    // Verify Declarative Push Envelope preserves action buttons AND RFC 8030 `navigate` action URLs
     const envJson = JSON.parse(
       buildDeclarativePushEnvelope({
         title: "Nhắc uống nước · 09:30",
         body: "Còn 1550 ml hôm nay",
         appOrigin: origin,
-        targetPath: "/?tab=routine&prompt=hydration",
+        targetPath: "/?quickAction=tok123",
         kind: "health_hydration",
+        actionToken: "tok123",
         eventId: "ev-1",
         actions: [
           { action: "water_150", title: "💧 150 ml" },
@@ -539,9 +557,17 @@ describe("5. Worker Security Crypto, Pure Web Crypto RFC 8291/8292 Push, Health 
           { action: "water_500", title: "💧 500 ml" },
         ],
       }),
-    ) as { readonly notification: { readonly actions: readonly { readonly action: string }[] } };
+    ) as {
+      readonly notification: {
+        readonly actions: readonly { readonly action: string; readonly navigate?: string }[];
+      };
+    };
     assert.equal(envJson.notification.actions.length, 3);
     assert.equal(envJson.notification.actions[1]?.action, "water_250");
+    assert.equal(
+      envJson.notification.actions[1]?.navigate,
+      `${origin}/?quickAction=tok123&do=water_250`,
+    );
 
     // 4. Zero-login HMAC actionToken works WITHOUT any session cookie and enforces scope
     const actionSecret = resolvePushActionSecret(env);
@@ -584,6 +610,28 @@ describe("5. Worker Security Crypto, Pure Web Crypto RFC 8291/8292 Push, Health 
     assert.equal(zeroLoginWaterJson.waterMl, 750);
     assert.equal(zeroLoginWaterJson.remainingMl, 1050);
 
+    // Already-confirmed reminder reports `alreadyHandled: true` in quick-context
+    const confirmedTaskToken = await signPushActionToken(
+      {
+        u: "admin-primary",
+        k: "task_done",
+        r: reminderId,
+        d: "2026-12-25",
+        exp: Date.now() + 3_600_000,
+      },
+      actionSecret,
+    );
+    const alreadyDoneQc = await api(
+      `/api/v1/push/quick-context?token=${encodeURIComponent(confirmedTaskToken)}`,
+    );
+    assert.equal(alreadyDoneQc.status, 200);
+    const alreadyDoneJson = (await alreadyDoneQc.json()) as {
+      readonly alreadyHandled?: boolean;
+      readonly handledLabel?: string;
+    };
+    assert.equal(alreadyDoneJson.alreadyHandled, true);
+    assert.equal(alreadyDoneJson.handledLabel, "Đã xong");
+
     // Scope guard: hydration token CANNOT invoke task_okie (403)
     const crossScopeRes = await api("/api/v1/push/action", {
       method: "POST",
@@ -597,5 +645,62 @@ describe("5. Worker Security Crypto, Pure Web Crypto RFC 8291/8292 Push, Health 
       body: { type: "water_log", volumeMl: 150, actionToken: `${waterToken}x` },
     });
     assert.equal(tamperedRes.status, 401);
+
+    // 5. Subscribe deduplicates stale endpoint for the exact same (user_id, device_id)
+    const vapidPair = await globalThis.crypto.subtle.generateKey(
+      { name: "ECDSA", namedCurve: "P-256" },
+      true,
+      ["sign", "verify"],
+    );
+    const vapidJwk = await globalThis.crypto.subtle.exportKey("jwk", vapidPair.privateKey);
+    const vapidPubRaw = new Uint8Array(
+      await globalThis.crypto.subtle.exportKey("raw", vapidPair.publicKey),
+    );
+    const vapidEnv: WorkerEnv = {
+      ...env,
+      VAPID_PUBLIC_KEY: bytesToBase64Url(vapidPubRaw),
+      VAPID_PRIVATE_KEY: vapidJwk.d!,
+    };
+    const appWithVapid = createWorkerApiApp(vapidEnv);
+    const apiVapid = (path: string, body: unknown) =>
+      appWithVapid.fetch(
+        new Request(`${origin}${path}`, {
+          method: "POST",
+          headers: {
+            origin,
+            cookie: cookie!,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify(body),
+        }),
+      );
+
+    const subBase = {
+      deviceId: "dev_same_iphone_001",
+      deviceLabel: "iPhone (Màn hình chính)",
+      appOrigin: origin,
+      vapidPublicKeyUsed: vapidEnv.VAPID_PUBLIC_KEY,
+      preferences: { enabled: true, preClassLeadMinutes: 30 },
+    };
+    const sub1 = await apiVapid("/api/v1/push/subscribe", {
+      ...subBase,
+      subscription: {
+        endpoint: "https://web.push.apple.com/endpoint-old",
+        keys: { p256dh: "p256dh-old-key-1234567890", auth: "auth-old-1234" },
+      },
+    });
+    assert.equal(sub1.status, 200);
+    const sub2 = await apiVapid("/api/v1/push/subscribe", {
+      ...subBase,
+      subscription: {
+        endpoint: "https://web.push.apple.com/endpoint-new",
+        keys: { p256dh: "p256dh-new-key-1234567890", auth: "auth-new-1234" },
+      },
+    });
+    assert.equal(sub2.status, 200);
+    const subCount = await db
+      .prepare("SELECT COUNT(*) AS cnt FROM push_subscriptions WHERE user_id = 'admin-primary' AND device_id = 'dev_same_iphone_001'")
+      .first<{ readonly cnt: number }>();
+    assert.equal(subCount?.cnt, 1);
   });
 });

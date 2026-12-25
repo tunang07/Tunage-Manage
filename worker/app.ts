@@ -1649,6 +1649,14 @@ export function createWorkerApiApp(
       ...(body?.preferences ?? {}),
     };
 
+    // Remove any stale endpoint previously bound to the exact same (user_id, device_id)
+    await db
+      .prepare(
+        "DELETE FROM push_subscriptions WHERE user_id = ?1 AND device_id = ?2 AND endpoint != ?3",
+      )
+      .bind(user.id, deviceId, endpoint)
+      .run();
+
     await db
       .prepare(
         `INSERT INTO push_subscriptions (
@@ -1865,34 +1873,36 @@ export function createWorkerApiApp(
     const nowMs = Date.now();
     const vn = getVietnamClockParts(nowMs);
 
-    // 1. Advance active hidden countdown timers to exact real-time state
-    await db
-      .prepare(
-        `UPDATE task_reminders
-         SET status = 'running', updated_at = ?1
-         WHERE user_id = ?2 AND status = 'acknowledged'
-           AND start_at_ms <= ?1 AND end_at_ms > ?1`,
-      )
-      .bind(nowMs, user.id)
-      .run();
-
-    await db
-      .prepare(
-        `UPDATE task_reminders
-         SET status = 'done_notified', done_notified_at_ms = COALESCE(done_notified_at_ms, ?1), updated_at = ?1
-         WHERE user_id = ?2 AND status IN ('acknowledged', 'running')
-           AND end_at_ms <= ?1 AND end_at_ms >= ?3`,
-      )
-      .bind(nowMs, user.id, nowMs - 12 * 3_600_000)
-      .run();
-
-    // 2. Resolve user's preferred lead minutes (default 15) & read today's records
-    const latestSub = await db
-      .prepare(
-        "SELECT prefs_json FROM push_subscriptions WHERE user_id = ?1 ORDER BY updated_at DESC LIMIT 1",
-      )
-      .bind(user.id)
-      .first<{ readonly prefs_json: string }>();
+    // 1. Read user's push prefs, today's reminders, and relevant sync_records in parallel (read-mostly!)
+    const [latestSub, existingRemindersRes, recordsRes] = await Promise.all([
+      db
+        .prepare(
+          "SELECT prefs_json FROM push_subscriptions WHERE user_id = ?1 ORDER BY updated_at DESC LIMIT 1",
+        )
+        .bind(user.id)
+        .first<{ readonly prefs_json: string }>(),
+      db
+        .prepare(
+          `SELECT * FROM task_reminders
+           WHERE user_id = ?1 AND date_key = ?2
+           ORDER BY start_at_ms ASC`,
+        )
+        .bind(user.id, vn.dateKey)
+        .all<TaskReminderRow>(),
+      db
+        .prepare(
+          `SELECT entity_table, entity_id, payload_json
+           FROM sync_records
+           WHERE user_id = ?1 AND deleted_at IS NULL
+             AND entity_table IN ('dailyVitals', 'timeBlocks', 'courses', 'tutoringSessions')`,
+        )
+        .bind(user.id)
+        .all<{
+          readonly entity_table: string;
+          readonly entity_id: string;
+          readonly payload_json: string;
+        }>(),
+    ]);
 
     let leadMin = 15;
     if (latestSub?.prefs_json) {
@@ -1912,26 +1922,18 @@ export function createWorkerApiApp(
       }
     }
 
-    const { results: records } = await db
-      .prepare(
-        `SELECT entity_table, entity_id, payload_json
-         FROM sync_records
-         WHERE user_id = ?1 AND deleted_at IS NULL
-           AND entity_table IN ('dailyVitals', 'timeBlocks', 'courses', 'tutoringSessions')`,
-      )
-      .bind(user.id)
-      .all<{
-        readonly entity_table: string;
-        readonly entity_id: string;
-        readonly payload_json: string;
-      }>();
+    const reminderById = new Map<string, TaskReminderRow>();
+    for (const r of existingRemindersRes.results) {
+      reminderById.set(r.id, r);
+    }
 
     let todayWaterMl = 0;
     let todayWorkoutDone = false;
     let latestDrinkLoggedAt = 0;
     const activeEntities = new Map<string, Record<string, unknown>>();
+    const materializedTemplateIdsToday = new Set<string>();
 
-    for (const row of records) {
+    for (const row of recordsRes.results) {
       let rec: Record<string, unknown> | null = null;
       try {
         rec = JSON.parse(row.payload_json) as Record<string, unknown>;
@@ -1940,38 +1942,43 @@ export function createWorkerApiApp(
       }
       if (!rec) continue;
       activeEntities.set(`${row.entity_table}:${row.entity_id}`, rec);
-
-      if (row.entity_table === "dailyVitals" && rec.dateKey === vn.dateKey) {
-        todayWaterMl = Number(rec.waterMl ?? 0) || 0;
-        todayWorkoutDone = Boolean(rec.workoutDone);
-        const logs = Array.isArray(rec.drinkLogs) ? rec.drinkLogs : [];
-        for (const item of logs) {
-          const ts = Number((item as { loggedAt?: number }).loggedAt ?? 0) || 0;
-          if (ts > latestDrinkLoggedAt) latestDrinkLoggedAt = ts;
-        }
+      if (
+        row.entity_table === "timeBlocks" &&
+        rec.dateKey === vn.dateKey &&
+        typeof rec.recurringTemplateId === "string" &&
+        rec.recurringTemplateId.length > 0
+      ) {
+        materializedTemplateIdsToday.add(rec.recurringTemplateId);
       }
+    }
 
-      // Ensure pending_ack exists for any upcoming today event currently inside [start - leadMin, start]
-      const ensureUpcoming = async (
-        entityKind: TaskReminderEntityKind,
-        startHm: string,
-        durationMin: number,
-        title: string,
-        subtitle: string,
-      ) => {
-        const startMin = parseHmToMinutesSafe(startHm);
-        if (startMin < 0) return;
-        const minsUntil = startMin - vn.minutesOfDay;
-        if (minsUntil < -1 || minsUntil > leadMin) return;
+    const ensureUpcoming = async (
+      entityKind: TaskReminderEntityKind,
+      entityId: string,
+      startHm: string,
+      durationMin: number,
+      title: string,
+      subtitle: string,
+    ) => {
+      const startMin = parseHmToMinutesSafe(startHm);
+      if (startMin < 0) return;
+      const minsUntil = startMin - vn.minutesOfDay;
+      if (minsUntil < -1 || minsUntil > leadMin) return;
 
-        const reminderId = buildTaskReminderId(
-          user.id,
-          entityKind,
-          row.entity_id,
-          vn.dateKey,
-        );
-        const startAtMs = vnDateTimeToEpochMs(vn.dateKey, startMin);
-        const endAtMs = startAtMs + Math.max(5, durationMin) * 60_000;
+      const reminderId = buildTaskReminderId(
+        user.id,
+        entityKind,
+        entityId,
+        vn.dateKey,
+      );
+      const safeDur = Math.max(5, Math.min(720, Math.round(durationMin)));
+      const safeTitle = title.slice(0, 180);
+      const safeSubtitle = subtitle.slice(0, 220);
+      const startAtMs = vnDateTimeToEpochMs(vn.dateKey, startMin);
+      const endAtMs = startAtMs + safeDur * 60_000;
+
+      const existing = reminderById.get(reminderId);
+      if (!existing) {
         await db
           .prepare(
             `INSERT OR IGNORE INTO task_reminders (
@@ -1992,24 +1999,101 @@ export function createWorkerApiApp(
             reminderId,
             user.id,
             entityKind,
-            row.entity_id,
+            entityId,
             vn.dateKey,
-            title.slice(0, 180),
-            subtitle.slice(0, 220),
+            safeTitle,
+            safeSubtitle,
             startHm,
-            Math.max(5, Math.min(720, Math.round(durationMin))),
+            safeDur,
             startAtMs,
             endAtMs,
             nowMs,
           )
           .run();
-      };
+        reminderById.set(reminderId, {
+          id: reminderId,
+          user_id: user.id,
+          entity_kind: entityKind,
+          entity_id: entityId,
+          date_key: vn.dateKey,
+          title: safeTitle,
+          subtitle: safeSubtitle,
+          start_time_hm: startHm,
+          duration_min: safeDur,
+          start_at_ms: startAtMs,
+          end_at_ms: endAtMs,
+          status: "pending_ack",
+          snooze_count: 0,
+          snooze_until_ms: null,
+          followup_sent_at_ms: null,
+          acked_at_ms: null,
+          done_notified_at_ms: null,
+          confirmed_at_ms: null,
+          created_at: nowMs,
+          updated_at: nowMs,
+        });
+      } else if (
+        (existing.status === "pending_ack" || existing.status === "snoozed") &&
+        (existing.title !== safeTitle ||
+          existing.start_time_hm !== startHm ||
+          existing.duration_min !== safeDur ||
+          existing.start_at_ms !== startAtMs ||
+          existing.end_at_ms !== endAtMs)
+      ) {
+        await db
+          .prepare(
+            `UPDATE task_reminders
+             SET title = ?1, subtitle = ?2, start_time_hm = ?3, duration_min = ?4,
+                 start_at_ms = ?5, end_at_ms = ?6, updated_at = ?7
+             WHERE id = ?8`,
+          )
+          .bind(
+            safeTitle,
+            safeSubtitle,
+            startHm,
+            safeDur,
+            startAtMs,
+            endAtMs,
+            nowMs,
+            reminderId,
+          )
+          .run();
+        reminderById.set(reminderId, {
+          ...existing,
+          title: safeTitle,
+          subtitle: safeSubtitle,
+          start_time_hm: startHm,
+          duration_min: safeDur,
+          start_at_ms: startAtMs,
+          end_at_ms: endAtMs,
+          updated_at: nowMs,
+        });
+      }
+    };
 
-      if (row.entity_table === "timeBlocks" && rec.completed !== true) {
+    for (const row of recordsRes.results) {
+      const rec = activeEntities.get(`${row.entity_table}:${row.entity_id}`);
+      if (!rec) continue;
+
+      if (row.entity_table === "dailyVitals" && rec.dateKey === vn.dateKey) {
+        todayWaterMl = Number(rec.waterMl ?? 0) || 0;
+        todayWorkoutDone = Boolean(rec.workoutDone);
+        const logs = Array.isArray(rec.drinkLogs) ? rec.drinkLogs : [];
+        for (const item of logs) {
+          const ts = Number((item as { loggedAt?: number }).loggedAt ?? 0) || 0;
+          if (ts > latestDrinkLoggedAt) latestDrinkLoggedAt = ts;
+        }
+      } else if (row.entity_table === "timeBlocks" && rec.completed !== true) {
+        const isSuperseded =
+          rec.dateKey !== vn.dateKey && materializedTemplateIdsToday.has(row.entity_id);
         const recDays = Array.isArray(rec.recurrenceDays) ? rec.recurrenceDays : [];
-        if (rec.dateKey === vn.dateKey || recDays.includes(vn.dayOfWeek)) {
+        if (
+          !isSuperseded &&
+          (rec.dateKey === vn.dateKey || recDays.includes(vn.dayOfWeek))
+        ) {
           await ensureUpcoming(
             "timeBlock",
+            row.entity_id,
             String(rec.startTimeHm ?? ""),
             Number(rec.durationMin ?? 60) || 60,
             String(rec.title ?? "Lịch trình"),
@@ -2029,6 +2113,7 @@ export function createWorkerApiApp(
         const label = `${String(rec.code ?? "")} ${String(rec.name ?? "")}`.trim();
         await ensureUpcoming(
           "course",
+          row.entity_id,
           startHm,
           dur,
           label || "Môn học",
@@ -2041,6 +2126,7 @@ export function createWorkerApiApp(
       ) {
         await ensureUpcoming(
           "tutoringSession",
+          row.entity_id,
           String(rec.startTimeHm ?? ""),
           Number(rec.durationMin ?? 90) || 90,
           String(rec.topic ?? "Ca dạy thêm"),
@@ -2049,19 +2135,17 @@ export function createWorkerApiApp(
       }
     }
 
-    // 3. Read today's active task reminders & prune any whose entity was already manually completed/deleted
-    const { results: reminderRows } = await db
-      .prepare(
-        `SELECT * FROM task_reminders
-         WHERE user_id = ?1 AND date_key = ?2
-           AND status IN ('pending_ack', 'snoozed', 'acknowledged', 'running', 'done_notified')
-         ORDER BY start_at_ms ASC`,
-      )
-      .bind(user.id, vn.dateKey)
-      .all<TaskReminderRow>();
-
+    // 2. Only write transitions when an in-memory row actually needs updating (0 D1 writes on steady polls!)
     const liveReminders: TaskReminderRow[] = [];
-    for (const row of reminderRows) {
+    const sortedReminders = [...reminderById.values()].sort(
+      (a, b) => a.start_at_ms - b.start_at_ms,
+    );
+
+    for (let row of sortedReminders) {
+      if (row.status === "confirmed" || row.status === "dismissed") {
+        continue;
+      }
+
       const table = mapReminderEntityKindToTable(row.entity_kind);
       const rec = activeEntities.get(`${table}:${row.entity_id}`);
       const alreadyDone =
@@ -2080,7 +2164,6 @@ export function createWorkerApiApp(
         continue;
       }
 
-      // Drop expired unacknowledged pre-reminders once their event already finished
       if (row.status === "pending_ack" && nowMs > row.end_at_ms) {
         await db
           .prepare(
@@ -2091,10 +2174,47 @@ export function createWorkerApiApp(
         continue;
       }
 
+      if (
+        (row.status === "acknowledged" || row.status === "running") &&
+        row.end_at_ms <= nowMs &&
+        row.end_at_ms >= nowMs - 12 * 3_600_000
+      ) {
+        await db
+          .prepare(
+            `UPDATE task_reminders
+             SET status = 'done_notified', done_notified_at_ms = COALESCE(done_notified_at_ms, ?1), updated_at = ?1
+             WHERE id = ?2`,
+          )
+          .bind(nowMs, row.id)
+          .run();
+        row = {
+          ...row,
+          status: "done_notified",
+          done_notified_at_ms: row.done_notified_at_ms ?? nowMs,
+          updated_at: nowMs,
+        };
+      } else if (
+        row.status === "acknowledged" &&
+        row.start_at_ms <= nowMs &&
+        row.end_at_ms > nowMs
+      ) {
+        await db
+          .prepare(
+            "UPDATE task_reminders SET status = 'running', updated_at = ?1 WHERE id = ?2",
+          )
+          .bind(nowMs, row.id)
+          .run();
+        row = {
+          ...row,
+          status: "running",
+          updated_at: nowMs,
+        };
+      }
+
       liveReminders.push(row);
     }
 
-    // 4. Compute hydration checkpoint status strictly inside 07:00 – 22:00 VN
+    // 3. Compute hydration checkpoint status strictly inside 07:00 – 22:00 VN
     const waterTargetMl = computeWorkerBsaWaterTargetMl(
       user.weight_kg,
       user.height_cm ?? 170,
@@ -2229,9 +2349,36 @@ export function createWorkerApiApp(
       );
     }
 
+    // Detect if already handled so reopening an old notification never re-prompts stale buttons
+    let alreadyHandled = false;
+    let handledLabel: string | null = null;
+    if (reminder.status === "confirmed") {
+      alreadyHandled = true;
+      handledLabel = "Đã xong";
+    } else if (reminder.status === "dismissed") {
+      alreadyHandled = true;
+      handledLabel = "Đã bỏ qua";
+    } else if (tokenPayload.k === "task_pre") {
+      if (reminder.status === "acknowledged" || reminder.status === "running") {
+        alreadyHandled = true;
+        handledLabel = "Okie";
+      } else if (reminder.status === "snoozed") {
+        alreadyHandled = true;
+        handledLabel = "Đã hoãn";
+      } else if (reminder.status === "done_notified") {
+        alreadyHandled = true;
+        handledLabel = "Đã hết giờ";
+      }
+    } else if (tokenPayload.k === "task_done" && reminder.status === "running") {
+      alreadyHandled = true;
+      handledLabel = "+15 phút";
+    }
+
     return c.json({
       ok: true,
       kind: tokenPayload.k,
+      alreadyHandled,
+      ...(handledLabel ? { handledLabel } : {}),
       reminder: toPublicTaskReminder(reminder),
     });
   });
@@ -2381,7 +2528,7 @@ export function createWorkerApiApp(
         dateKey: targetDateKey,
         waterMl: nextWaterMl,
         caffeineMg: Number(existingObj?.caffeineMg ?? 0) || 0,
-        drinkLogs: [newLogEntry, ...prevLogs].slice(0, 60),
+        drinkLogs: [...prevLogs, newLogEntry].slice(-60),
         sleepHours: Number(existingObj?.sleepHours ?? 0) || 0,
         ...(existingObj?.sleepBedtimeHm ? { sleepBedtimeHm: existingObj.sleepBedtimeHm } : {}),
         ...(existingObj?.sleepWakeHm ? { sleepWakeHm: existingObj.sleepWakeHm } : {}),
@@ -2454,11 +2601,18 @@ export function createWorkerApiApp(
     }
 
     if (actionType === "task_okie") {
-      const nextStatus = nowMs >= row.start_at_ms ? "running" : "acknowledged";
+      const nextStatus =
+        nowMs >= row.end_at_ms
+          ? "done_notified"
+          : nowMs >= row.start_at_ms
+            ? "running"
+            : "acknowledged";
       await db
         .prepare(
           `UPDATE task_reminders
-           SET status = ?1, acked_at_ms = ?2, snooze_until_ms = NULL, updated_at = ?2
+           SET status = ?1, acked_at_ms = ?2, snooze_until_ms = NULL,
+               done_notified_at_ms = CASE WHEN ?1 = 'done_notified' THEN COALESCE(done_notified_at_ms, ?2) ELSE done_notified_at_ms END,
+               updated_at = ?2
            WHERE id = ?3 AND user_id = ?4`,
         )
         .bind(nextStatus, nowMs, row.id, user.id)

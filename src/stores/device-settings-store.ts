@@ -192,22 +192,42 @@ export const useDeviceSettingsStore = create<DeviceSettingsStore>()(
         }),
 
       syncProfileFromCloud: (profile) => {
+        const nextDisplayName = profile.displayName.trim().slice(0, 60) || "Tuấn Anh";
         const nextWeight = sanitizeWeightKg(profile.weightKg);
         const nextHeight = sanitizeHeightCm(profile.heightCm);
+        const nextSleepGoal = Math.max(5, Math.min(11, profile.sleepGoalHours));
         const derivedWater = evaluateBodyMetrics(
           nextWeight,
           nextHeight,
         ).baseWaterTargetMl;
+        const nextWorkoutDays = Math.max(
+          1,
+          Math.min(7, Math.round(profile.workoutGoalDays)),
+        );
+        const current = get();
+        if (
+          current.displayName === nextDisplayName &&
+          current.school === profile.school &&
+          current.major === profile.major &&
+          current.cohort === profile.cohort &&
+          current.weightKg === nextWeight &&
+          current.heightCm === nextHeight &&
+          current.sleepGoalHours === nextSleepGoal &&
+          current.waterGoalMl === derivedWater &&
+          current.workoutGoalDays === nextWorkoutDays
+        ) {
+          return;
+        }
         set({
-          displayName: profile.displayName.trim().slice(0, 60) || "Tuấn Anh",
+          displayName: nextDisplayName,
           school: profile.school,
           major: profile.major,
           cohort: profile.cohort,
           weightKg: nextWeight,
           heightCm: nextHeight,
-          sleepGoalHours: Math.max(5, Math.min(11, profile.sleepGoalHours)),
+          sleepGoalHours: nextSleepGoal,
           waterGoalMl: derivedWater,
-          workoutGoalDays: Math.max(1, Math.min(7, Math.round(profile.workoutGoalDays))),
+          workoutGoalDays: nextWorkoutDays,
         });
       },
 

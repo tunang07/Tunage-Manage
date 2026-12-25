@@ -58,6 +58,11 @@ export function parseTabFromSearch(search: string): TabId {
 
 export function buildTabUrl(tab: TabId): string {
   const url = new URL(window.location.href);
+  url.searchParams.delete("open");
+  url.searchParams.delete("prompt");
+  url.searchParams.delete("rid");
+  url.searchParams.delete("quickAction");
+  url.searchParams.delete("do");
   url.searchParams.set("tab", tab);
   return `${url.pathname}?${url.searchParams.toString()}${url.hash}`;
 }

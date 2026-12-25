@@ -113,6 +113,30 @@ function derivePhase(user: CloudUserProfile | null): CloudAuthPhase {
   return "authenticated";
 }
 
+function areUserProfilesEqual(
+  a: CloudUserProfile | null,
+  b: CloudUserProfile | null,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.id === b.id &&
+    a.email === b.email &&
+    a.displayName === b.displayName &&
+    a.role === b.role &&
+    a.status === b.status &&
+    a.school === b.school &&
+    a.major === b.major &&
+    a.cohort === b.cohort &&
+    a.weightKg === b.weightKg &&
+    a.heightCm === b.heightCm &&
+    a.sleepGoalHours === b.sleepGoalHours &&
+    a.waterGoalMl === b.waterGoalMl &&
+    a.workoutGoalDays === b.workoutGoalDays &&
+    a.updatedAt === b.updatedAt
+  );
+}
+
 function syncProfileToDeviceStore(user: CloudUserProfile | null): void {
   if (!user) return;
   useDeviceSettingsStore.getState().syncProfileFromCloud({
@@ -173,17 +197,38 @@ class CloudAuthStore {
     pendingUsersCount = 0,
     offlineCached = false,
   ): CloudAuthSnapshot {
-    writeCachedUser(user);
-    syncProfileToDeviceStore(user);
-    const phase = derivePhase(user);
+    const prevPhase = this.state.phase;
+    const prevUser = this.state.user;
+    const userUnchanged = areUserProfilesEqual(prevUser, user);
+    const stableUser = userUnchanged ? prevUser : user;
+    const nextPending = Math.max(0, pendingUsersCount);
+    const phase = derivePhase(stableUser);
+
+    if (!userUnchanged) {
+      writeCachedUser(stableUser);
+      syncProfileToDeviceStore(stableUser);
+    }
+
     foregroundSyncEngine.setAuthPaused(phase !== "authenticated");
-    if (phase === "authenticated") {
+    // Only trigger an immediate flush when transitioning INTO authenticated (never on background polls)
+    if (phase === "authenticated" && prevPhase !== "authenticated") {
       foregroundSyncEngine.scheduleFlush();
     }
+
+    // Avoid emitting brand-new snapshots when nothing meaningful changed (prevents app-wide re-renders)
+    if (
+      prevPhase === phase &&
+      userUnchanged &&
+      this.state.pendingUsersCount === nextPending &&
+      this.state.offlineCached === offlineCached
+    ) {
+      return this.state;
+    }
+
     return this.emit({
       phase,
-      user,
-      pendingUsersCount: Math.max(0, pendingUsersCount),
+      user: stableUser,
+      pendingUsersCount: nextPending,
       offlineCached,
       lastCheckedAt: Date.now(),
     });

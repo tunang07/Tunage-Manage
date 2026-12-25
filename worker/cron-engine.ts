@@ -653,7 +653,7 @@ export async function runScheduledCronTick(
   const { results: dueHiddenTasks } = await db
     .prepare(
       `SELECT * FROM task_reminders
-       WHERE status IN ('acknowledged', 'running')
+       WHERE status IN ('acknowledged', 'running', 'done_notified')
          AND end_at_ms <= ?1
          AND end_at_ms >= ?2`,
     )
@@ -692,16 +692,25 @@ export async function runScheduledCronTick(
       continue;
     }
 
-    await db
-      .prepare(
-        `UPDATE task_reminders
-         SET status = 'done_notified', done_notified_at_ms = ?1, updated_at = ?1
-         WHERE id = ?2`,
-      )
-      .bind(nowMs, task.id)
-      .run();
+    if (task.status !== "done_notified") {
+      await db
+        .prepare(
+          `UPDATE task_reminders
+           SET status = 'done_notified', done_notified_at_ms = COALESCE(done_notified_at_ms, ?1), updated_at = ?1
+           WHERE id = ?2`,
+        )
+        .bind(nowMs, task.id)
+        .run();
+    }
 
     if (!vapid) continue;
+
+    // Dedupe per (task.id, task.end_at_ms) so `/reminders/pending` updating status
+    // to `done_notified` never suppresses the OS completion push, while `+15p` gets a new end_at_ms.
+    const doneDedupeKey = `task-done:${task.id}:${task.end_at_ms}`;
+    if (!(await claimDeliveryDedupe(db, doneDedupeKey, task.user_id, "task_done", nowMs))) {
+      continue;
+    }
 
     const { results: userSubs } = await db
       .prepare("SELECT * FROM push_subscriptions WHERE user_id = ?1")
@@ -740,7 +749,7 @@ export async function runScheduledCronTick(
         durationMin: task.duration_min,
         actionToken,
         actions: TASK_DONE_PUSH_ACTIONS,
-        eventId: `task-done:${task.id}:${task.end_at_ms}`,
+        eventId: doneDedupeKey,
       },
       nowMs,
     );
@@ -819,11 +828,25 @@ export async function runScheduledCronTick(
     let earliestTomorrowStartMin = 24 * 60;
     let earliestTomorrowLabel = "";
     const recordMap = new Map<string, Record<string, unknown>>();
+    const materializedTemplateIdsToday = new Set<string>();
 
     for (const row of records) {
       const rec = safeParseJson<Record<string, unknown>>(row.payload_json);
       if (!rec) continue;
       recordMap.set(`${row.entity_table}:${row.entity_id}`, rec);
+      if (
+        row.entity_table === "timeBlocks" &&
+        rec.dateKey === vn.dateKey &&
+        typeof rec.recurringTemplateId === "string" &&
+        rec.recurringTemplateId.length > 0
+      ) {
+        materializedTemplateIdsToday.add(rec.recurringTemplateId);
+      }
+    }
+
+    for (const row of records) {
+      const rec = recordMap.get(`${row.entity_table}:${row.entity_id}`);
+      if (!rec) continue;
 
       if (row.entity_table === "dailyVitals" && rec.dateKey === vn.dateKey) {
         todayWaterMl = Number(rec.waterMl ?? 0) || 0;
@@ -846,7 +869,8 @@ export async function runScheduledCronTick(
 
         if (rec.dayOfWeek === vn.dayOfWeek && startMin >= 0 && !checkedToday) {
           const triggerMin = startMin - prefs.preClassLeadMinutes;
-          if (vn.minutesOfDay >= triggerMin && vn.minutesOfDay <= triggerMin + 1) {
+          if (vn.minutesOfDay >= triggerMin && vn.minutesOfDay < startMin) {
+            const minsLeft = Math.max(1, startMin - vn.minutesOfDay);
             const dedupeKey = `course:${user.id}:${row.entity_id}:${vn.dateKey}`;
             if (await claimDeliveryDedupe(db, dedupeKey, user.id, "class_reminder", nowMs)) {
               const reminderId = buildTaskReminderId(
@@ -888,7 +912,7 @@ export async function runScheduledCronTick(
                 activeSubs,
                 {
                   title: `${startHm} · ${courseLabel || "Môn học"}`,
-                  body: `${room ? `Phòng ${room} · ` : ""}${durationMin}p · còn ${prefs.preClassLeadMinutes}p`,
+                  body: `${room ? `Phòng ${room} · ` : ""}${durationMin}p · còn ${minsLeft}p`,
                   targetPath: `/?quickAction=${encodeURIComponent(actionToken)}`,
                   kind: "class_reminder",
                   tag: `course-${row.entity_id}`,
@@ -928,7 +952,8 @@ export async function runScheduledCronTick(
 
         if (rec.dateKey === vn.dateKey && startMin >= 0) {
           const triggerMin = startMin - prefs.preClassLeadMinutes;
-          if (vn.minutesOfDay >= triggerMin && vn.minutesOfDay <= triggerMin + 1) {
+          if (vn.minutesOfDay >= triggerMin && vn.minutesOfDay < startMin) {
+            const minsLeft = Math.max(1, startMin - vn.minutesOfDay);
             const dedupeKey = `tut:${user.id}:${row.entity_id}:${vn.dateKey}`;
             if (await claimDeliveryDedupe(db, dedupeKey, user.id, "tutoring_reminder", nowMs)) {
               const reminderId = buildTaskReminderId(
@@ -970,7 +995,7 @@ export async function runScheduledCronTick(
                 activeSubs,
                 {
                   title: `${startHm} · ${topic}`,
-                  body: `${String(rec.mode ?? "Offline")} · ${durationMin}p · còn ${prefs.preClassLeadMinutes}p`,
+                  body: `${String(rec.mode ?? "Offline")} · ${durationMin}p · còn ${minsLeft}p`,
                   targetPath: `/?quickAction=${encodeURIComponent(actionToken)}`,
                   kind: "tutoring_reminder",
                   tag: `tut-${row.entity_id}`,
@@ -998,7 +1023,7 @@ export async function runScheduledCronTick(
         }
       }
 
-      // Personal TimeBlocks (dated OR weekly recurring)
+      // Personal TimeBlocks (dated OR weekly recurring, avoiding duplicate with materialized today instance)
       if (row.entity_table === "timeBlocks" && rec.completed !== true) {
         const startHm = String(rec.startTimeHm ?? "");
         const startMin = parseHmToMin(startHm);
@@ -1008,14 +1033,18 @@ export async function runScheduledCronTick(
         );
         const title = String(rec.title ?? "Lịch trình");
         const recurrenceDays = Array.isArray(rec.recurrenceDays) ? rec.recurrenceDays : [];
+        const isSupersededTemplateToday =
+          rec.dateKey !== vn.dateKey && materializedTemplateIdsToday.has(row.entity_id);
         const matchesToday =
-          rec.dateKey === vn.dateKey || recurrenceDays.includes(vn.dayOfWeek);
+          !isSupersededTemplateToday &&
+          (rec.dateKey === vn.dateKey || recurrenceDays.includes(vn.dayOfWeek));
         const matchesTomorrow =
           rec.dateKey === vn.tomorrowDateKey || recurrenceDays.includes(vn.tomorrowDayOfWeek);
 
         if (matchesToday && startMin >= 0) {
           const triggerMin = startMin - prefs.preClassLeadMinutes;
-          if (vn.minutesOfDay >= triggerMin && vn.minutesOfDay <= triggerMin + 1) {
+          if (vn.minutesOfDay >= triggerMin && vn.minutesOfDay < startMin) {
+            const minsLeft = Math.max(1, startMin - vn.minutesOfDay);
             const dedupeKey = `tb:${user.id}:${row.entity_id}:${vn.dateKey}`;
             if (await claimDeliveryDedupe(db, dedupeKey, user.id, "schedule_reminder", nowMs)) {
               const reminderId = buildTaskReminderId(
@@ -1056,7 +1085,7 @@ export async function runScheduledCronTick(
                 activeSubs,
                 {
                   title: `${startHm} · ${title}`,
-                  body: `${durationMin}p · còn ${prefs.preClassLeadMinutes}p`,
+                  body: `${durationMin}p · còn ${minsLeft}p`,
                   targetPath: `/?quickAction=${encodeURIComponent(actionToken)}`,
                   kind: "schedule_reminder",
                   tag: `tb-${row.entity_id}`,

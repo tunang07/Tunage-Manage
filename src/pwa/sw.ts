@@ -37,6 +37,7 @@ interface SkipWaitingMessage {
 interface DeclarativeNotificationActionLike {
   readonly action?: string;
   readonly title?: string;
+  readonly navigate?: string;
 }
 
 interface DeclarativeNotificationDataLike {
@@ -427,6 +428,7 @@ function normalizeNotificationPayload(
             typeof a?.title === "string" &&
             a.title.length > 0,
         )
+        .map((a) => ({ action: a.action, title: a.title }))
         .slice(0, 3)
     : [];
 
@@ -666,7 +668,21 @@ self.addEventListener("push", (rawEvent: PushEvent) => {
         },
       };
 
-      await self.registration.showNotification(normalized.title, showOptions);
+      try {
+        await self.registration.showNotification(normalized.title, showOptions);
+      } catch {
+        // Fallback for strict browsers that reject extended options (`actions` / `requireInteraction`)
+        await self.registration.showNotification(normalized.title, {
+          body: normalized.body,
+          lang: normalized.lang,
+          dir: normalized.dir,
+          icon: normalized.icon,
+          badge: normalized.badge,
+          silent: false,
+          ...(normalized.tag ? { tag: normalized.tag } : {}),
+          data: showOptions.data,
+        });
+      }
 
       // Notify open same-origin PWA tabs for real-time in-app card / admin updates
       const isInteractivePush =

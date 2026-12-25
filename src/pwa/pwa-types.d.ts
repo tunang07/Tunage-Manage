@@ -56,6 +56,7 @@ export interface SwPushActionSyncMessage {
 export interface SwPushQuickActionMessage {
   readonly type: "TANAGE_PUSH_QUICK_ACTION";
   readonly actionToken: string;
+  readonly autoAction?: string;
 }
 
 declare global {

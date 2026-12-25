@@ -25,6 +25,7 @@ export interface VapidCredentials {
 export interface PushNotificationActionItem {
   readonly action: string;
   readonly title: string;
+  readonly navigate?: string;
 }
 
 export interface RichPushNotificationInput {
@@ -281,10 +282,21 @@ export function buildDeclarativePushEnvelope(
       ...(typeof input.appBadge === "number" ? { app_badge: input.appBadge } : {}),
       ...(input.actions && input.actions.length > 0
         ? {
-            actions: input.actions.slice(0, 3).map((a) => ({
-              action: a.action,
-              title: a.title,
-            })),
+            actions: input.actions.slice(0, 3).map((a) => {
+              const rawActionNav = a.navigate?.trim();
+              const actionNavigate = rawActionNav
+                ? rawActionNav.startsWith("http://") || rawActionNav.startsWith("https://")
+                  ? rawActionNav
+                  : `${safeOrigin}${rawActionNav.startsWith("/") ? rawActionNav : `/${rawActionNav}`}`
+                : input.actionToken
+                  ? `${safeOrigin}/?quickAction=${encodeURIComponent(input.actionToken)}&do=${encodeURIComponent(a.action)}`
+                  : navigate;
+              return {
+                action: a.action,
+                title: a.title,
+                navigate: actionNavigate,
+              };
+            }),
           }
         : {}),
       data: {

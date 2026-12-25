@@ -115,6 +115,7 @@ export const DeclarativePushKindSchema = z.enum([
 export const PushNotificationActionSchema = z.object({
   action: z.string().min(1).max(40),
   title: z.string().min(1).max(60),
+  navigate: z.string().url().optional(),
 });
 
 export const DeclarativeWebPushNotificationDataSchema = z.object({

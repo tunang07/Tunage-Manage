@@ -52,9 +52,15 @@ import type {
 import { BotMascot } from "@/features/chat/BotMascot";
 import {
   InteractiveReminderBanner,
-  REMINDERS_REFRESH_EVENT,
   type InteractiveReminderPromptTrigger,
 } from "@/features/push-ui/InteractiveReminderBanner";
+import {
+  QUICK_ACTION_OPEN_EVENT,
+  QUICK_ACTION_SYNC_EVENT,
+  REMINDERS_REFRESH_EVENT,
+  type QuickActionOpenDetail,
+  type QuickActionSyncDetail,
+} from "@/features/push-ui/quick-action-events";
 import {
   dismissVirtualKeyboard,
   useVisualViewportKeyboard,
@@ -371,14 +377,12 @@ function AppShellInner({ shellRootRef }: AppShellInnerProps) {
       }
     };
 
-    const intervalId = window.setInterval(refreshIfVisible, 20_000);
+    const intervalId = window.setInterval(refreshIfVisible, 60_000);
     document.addEventListener("visibilitychange", refreshIfVisible);
-    window.addEventListener("focus", refreshIfVisible);
 
     return () => {
       window.clearInterval(intervalId);
       document.removeEventListener("visibilitychange", refreshIfVisible);
-      window.removeEventListener("focus", refreshIfVisible);
     };
   }, [auth.phase, auth.user?.role]);
 
@@ -507,8 +511,22 @@ function AppShellInner({ shellRootRef }: AppShellInnerProps) {
       void clearAppBadgeSafe();
     };
 
+    const handleQuickActionSync = (event: Event) => {
+      const detail = (event as CustomEvent<QuickActionSyncDetail>).detail;
+      if (
+        detail?.needsPull &&
+        cloudAuth.getSnapshot().phase === "authenticated"
+      ) {
+        void foregroundSyncEngine.flushOutbox("sse-push");
+      }
+      if (detail?.refreshReminders) {
+        window.dispatchEvent(new Event(REMINDERS_REFRESH_EVENT));
+      }
+    };
+
     window.addEventListener("popstate", syncFromCurrentUrl);
     window.addEventListener("pageshow", syncFromCurrentUrl);
+    window.addEventListener(QUICK_ACTION_SYNC_EVENT, handleQuickActionSync);
     document.addEventListener("visibilitychange", handleVisibilityChange);
 
     if ("serviceWorker" in navigator) {
@@ -521,6 +539,23 @@ function AppShellInner({ shellRootRef }: AppShellInnerProps) {
           if (typeof launchParams.targetURL === "string") {
             try {
               const parsed = new URL(launchParams.targetURL);
+              const qaToken = parsed.searchParams.get("quickAction")?.trim();
+              if (qaToken && qaToken.length > 10) {
+                window.dispatchEvent(
+                  new CustomEvent<QuickActionOpenDetail>(
+                    QUICK_ACTION_OPEN_EVENT,
+                    {
+                      detail: {
+                        token: qaToken,
+                        autoAction:
+                          parsed.searchParams.get("do")?.trim() || undefined,
+                      },
+                    },
+                  ),
+                );
+                void clearAppBadgeSafe();
+                return;
+              }
               applyTabFromSearch(parsed.search, true);
             } catch {
               // Ignore
@@ -536,6 +571,7 @@ function AppShellInner({ shellRootRef }: AppShellInnerProps) {
     return () => {
       window.removeEventListener("popstate", syncFromCurrentUrl);
       window.removeEventListener("pageshow", syncFromCurrentUrl);
+      window.removeEventListener(QUICK_ACTION_SYNC_EVENT, handleQuickActionSync);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
       if ("serviceWorker" in navigator) {
         navigator.serviceWorker.removeEventListener("message", handleSwMessage);
