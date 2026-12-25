@@ -2,6 +2,7 @@ import { Suspense, lazy } from "react";
 import { LazyMotion, MotionConfig, domMax } from "motion/react";
 import { ShellSkeleton } from "@/app/shell/ShellSkeleton";
 import { AppLockGuard } from "@/features/auth-ui/AppLockGuard";
+import { ZeroLoginQuickActionGate } from "@/features/push-ui/ZeroLoginQuickActionGate";
 import { GestureLockProvider } from "@/lib/gesture-arbiter";
 import { TanageDataProvider } from "@/providers/TanageDataProvider";
 import { PWALifecycleProvider } from "@/pwa/PWALifecycleProvider";
@@ -21,17 +22,19 @@ export function App() {
     <LazyMotion features={domMax} strict>
       <MotionConfig reducedMotion="user">
         <ThemeProvider>
-          <AppLockGuard preloadAppShell={preloadAppShell}>
-            <TanageDataProvider>
-              <GestureLockProvider>
-                <PWALifecycleProvider>
-                  <Suspense fallback={<ShellSkeleton rows={4} />}>
-                    <LazyAppShell />
-                  </Suspense>
-                </PWALifecycleProvider>
-              </GestureLockProvider>
-            </TanageDataProvider>
-          </AppLockGuard>
+          <ZeroLoginQuickActionGate>
+            <AppLockGuard preloadAppShell={preloadAppShell}>
+              <TanageDataProvider>
+                <GestureLockProvider>
+                  <PWALifecycleProvider>
+                    <Suspense fallback={<ShellSkeleton rows={4} />}>
+                      <LazyAppShell />
+                    </Suspense>
+                  </PWALifecycleProvider>
+                </GestureLockProvider>
+              </TanageDataProvider>
+            </AppLockGuard>
+          </ZeroLoginQuickActionGate>
         </ThemeProvider>
       </MotionConfig>
     </LazyMotion>

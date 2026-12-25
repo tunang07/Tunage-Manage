@@ -1,3 +1,4 @@
+import { signPushActionToken } from "./crypto";
 import {
   computeWorkerBsaWaterTargetMl,
   type D1DatabaseCompat,
@@ -89,8 +90,8 @@ export const TASK_PRE_PUSH_ACTIONS: readonly PushNotificationActionItem[] = [
 ];
 
 export const TASK_DONE_PUSH_ACTIONS: readonly PushNotificationActionItem[] = [
-  { action: "task_confirm_done", title: "✅ Xác nhận xong" },
-  { action: "task_extend_15", title: "⏳ Thêm 15 phút" },
+  { action: "task_confirm_done", title: "✅ Xong" },
+  { action: "task_extend_15", title: "⏳ +15p" },
 ];
 
 export const HYDRATION_PUSH_ACTIONS: readonly PushNotificationActionItem[] = [
@@ -98,6 +99,17 @@ export const HYDRATION_PUSH_ACTIONS: readonly PushNotificationActionItem[] = [
   { action: "water_250", title: "💧 250 ml" },
   { action: "water_500", title: "💧 500 ml" },
 ];
+
+const PUSH_ACTION_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
+
+export function resolvePushActionSecret(env: WorkerEnv): string {
+  return (
+    (typeof env.VAPID_PRIVATE_KEY === "string" && env.VAPID_PRIVATE_KEY.trim()) ||
+    (typeof env.SESSION_SECRET === "string" && env.SESSION_SECRET.trim()) ||
+    (typeof env.PASSWORD_PEPPER === "string" && env.PASSWORD_PEPPER.trim()) ||
+    "tanage-action-key"
+  );
+}
 
 export function vnDateTimeToEpochMs(
   dateKey: string,
@@ -281,6 +293,7 @@ export async function dispatchPushToUserDevices(
     readonly taskTitle?: string;
     readonly startTimeHm?: string;
     readonly durationMin?: number;
+    readonly actionToken?: string;
     readonly actions?: readonly PushNotificationActionItem[];
     readonly eventId: string;
   },
@@ -557,6 +570,7 @@ export async function runScheduledCronTick(
 ): Promise<{ readonly pushesSent: number; readonly snapshotsSealed: number }> {
   const vn = getVietnamClockParts(nowMs);
   const vapid = resolveVapidCredentials(env);
+  const actionSecret = resolvePushActionSecret(env);
   let pushesSent = 0;
   let snapshotsSealed = 0;
 
@@ -696,15 +710,24 @@ export async function runScheduledCronTick(
     const activeSubs = userSubs.filter((s) => parsePrefsJson(s.prefs_json).enabled);
     if (activeSubs.length === 0) continue;
 
-    const targetTab = task.entity_kind === "tutoringSession" ? "tutoring" : "schedule";
+    const actionToken = await signPushActionToken(
+      {
+        u: task.user_id,
+        k: "task_done",
+        r: task.id,
+        d: task.date_key,
+        exp: nowMs + PUSH_ACTION_TOKEN_TTL_MS,
+      },
+      actionSecret,
+    );
     pushesSent += await dispatchPushToUserDevices(
       db,
       vapid,
       activeSubs,
       {
-        title: `Đã hoàn thành công việc · ${vn.timeHm}`,
-        body: `Hết ${task.duration_min}p cho "${task.title}". Xác nhận đã kết thúc để tự gạch ngang trong app.`,
-        targetPath: `/?tab=${targetTab}&prompt=task&rid=${encodeURIComponent(task.id)}`,
+        title: `Hết giờ · ${task.title}`,
+        body: `${task.start_time_hm} · ${task.duration_min}p`,
+        targetPath: `/?quickAction=${encodeURIComponent(actionToken)}`,
         kind: "task_done",
         tag: `task-done-${task.entity_id}-${task.date_key}`,
         entityId: task.entity_id,
@@ -715,6 +738,7 @@ export async function runScheduledCronTick(
         taskTitle: task.title,
         startTimeHm: task.start_time_hm,
         durationMin: task.duration_min,
+        actionToken,
         actions: TASK_DONE_PUSH_ACTIONS,
         eventId: `task-done:${task.id}:${task.end_at_ms}`,
       },
@@ -848,14 +872,24 @@ export async function runScheduledCronTick(
                 endAtMs,
                 nowMs,
               });
+              const actionToken = await signPushActionToken(
+                {
+                  u: user.id,
+                  k: "task_pre",
+                  r: reminderId,
+                  d: vn.dateKey,
+                  exp: nowMs + PUSH_ACTION_TOKEN_TTL_MS,
+                },
+                actionSecret,
+              );
               pushesSent += await dispatchPushToUserDevices(
                 db,
                 vapid,
                 activeSubs,
                 {
-                  title: `Sắp vào lớp ${startHm} · còn ${prefs.preClassLeadMinutes}p`,
-                  body: `${subtitle} — Bấm Okie để tự đếm ngầm ${durationMin}p hoặc Hoãn.`,
-                  targetPath: `/?tab=schedule&prompt=task&rid=${encodeURIComponent(reminderId)}`,
+                  title: `${startHm} · ${courseLabel || "Môn học"}`,
+                  body: `${room ? `Phòng ${room} · ` : ""}${durationMin}p · còn ${prefs.preClassLeadMinutes}p`,
+                  targetPath: `/?quickAction=${encodeURIComponent(actionToken)}`,
                   kind: "class_reminder",
                   tag: `course-${row.entity_id}`,
                   entityId: row.entity_id,
@@ -866,6 +900,7 @@ export async function runScheduledCronTick(
                   taskTitle: courseLabel || "Môn học",
                   startTimeHm: startHm,
                   durationMin,
+                  actionToken,
                   actions: TASK_PRE_PUSH_ACTIONS,
                   eventId: dedupeKey,
                 },
@@ -919,14 +954,24 @@ export async function runScheduledCronTick(
                 endAtMs,
                 nowMs,
               });
+              const actionToken = await signPushActionToken(
+                {
+                  u: user.id,
+                  k: "task_pre",
+                  r: reminderId,
+                  d: vn.dateKey,
+                  exp: nowMs + PUSH_ACTION_TOKEN_TTL_MS,
+                },
+                actionSecret,
+              );
               pushesSent += await dispatchPushToUserDevices(
                 db,
                 vapid,
                 activeSubs,
                 {
-                  title: `Ca dạy lúc ${startHm} · còn ${prefs.preClassLeadMinutes}p`,
-                  body: `${subtitle} — Bấm Okie để tự đếm ngầm ${durationMin}p hoặc Hoãn.`,
-                  targetPath: `/?tab=tutoring&prompt=task&rid=${encodeURIComponent(reminderId)}`,
+                  title: `${startHm} · ${topic}`,
+                  body: `${String(rec.mode ?? "Offline")} · ${durationMin}p · còn ${prefs.preClassLeadMinutes}p`,
+                  targetPath: `/?quickAction=${encodeURIComponent(actionToken)}`,
                   kind: "tutoring_reminder",
                   tag: `tut-${row.entity_id}`,
                   entityId: row.entity_id,
@@ -937,6 +982,7 @@ export async function runScheduledCronTick(
                   taskTitle: topic,
                   startTimeHm: startHm,
                   durationMin,
+                  actionToken,
                   actions: TASK_PRE_PUSH_ACTIONS,
                   eventId: dedupeKey,
                 },
@@ -994,14 +1040,24 @@ export async function runScheduledCronTick(
                 endAtMs,
                 nowMs,
               });
+              const actionToken = await signPushActionToken(
+                {
+                  u: user.id,
+                  k: "task_pre",
+                  r: reminderId,
+                  d: vn.dateKey,
+                  exp: nowMs + PUSH_ACTION_TOKEN_TTL_MS,
+                },
+                actionSecret,
+              );
               pushesSent += await dispatchPushToUserDevices(
                 db,
                 vapid,
                 activeSubs,
                 {
-                  title: `Nhắc lịch ${startHm} · còn ${prefs.preClassLeadMinutes}p`,
-                  body: `${title} — Bấm Okie để tự đếm ngầm ${durationMin}p hoặc Hoãn.`,
-                  targetPath: `/?tab=schedule&prompt=task&rid=${encodeURIComponent(reminderId)}`,
+                  title: `${startHm} · ${title}`,
+                  body: `${durationMin}p · còn ${prefs.preClassLeadMinutes}p`,
+                  targetPath: `/?quickAction=${encodeURIComponent(actionToken)}`,
                   kind: "schedule_reminder",
                   tag: `tb-${row.entity_id}`,
                   entityId: row.entity_id,
@@ -1012,6 +1068,7 @@ export async function runScheduledCronTick(
                   taskTitle: title,
                   startTimeHm: startHm,
                   durationMin,
+                  actionToken,
                   actions: TASK_PRE_PUSH_ACTIONS,
                   eventId: dedupeKey,
                 },
@@ -1098,15 +1155,24 @@ export async function runScheduledCronTick(
         .bind(nowMs, row.id)
         .run();
 
-      const targetTab = row.entity_kind === "tutoringSession" ? "tutoring" : "schedule";
+      const actionToken = await signPushActionToken(
+        {
+          u: user.id,
+          k: "task_pre",
+          r: row.id,
+          d: row.date_key,
+          exp: nowMs + PUSH_ACTION_TOKEN_TTL_MS,
+        },
+        actionSecret,
+      );
       pushesSent += await dispatchPushToUserDevices(
         db,
         vapid,
         activeSubs,
         {
-          title: `Chưa xác nhận · ${row.start_time_hm} sắp bắt đầu`,
-          body: `${row.title} — Bấm Okie để bắt đầu đếm ngầm ${row.duration_min}p hoặc Hoãn.`,
-          targetPath: `/?tab=${targetTab}&prompt=task&rid=${encodeURIComponent(row.id)}`,
+          title: `${row.start_time_hm} · ${row.title}`,
+          body: `Sắp bắt đầu · ${row.duration_min}p`,
+          targetPath: `/?quickAction=${encodeURIComponent(actionToken)}`,
           kind:
             row.entity_kind === "course"
               ? "class_reminder"
@@ -1122,6 +1188,7 @@ export async function runScheduledCronTick(
           taskTitle: row.title,
           startTimeHm: row.start_time_hm,
           durationMin: row.duration_min,
+          actionToken,
           actions: TASK_PRE_PUSH_ACTIONS,
           eventId: `followup:${row.id}:${nowMs}`,
         },
@@ -1161,15 +1228,24 @@ export async function runScheduledCronTick(
         .bind(nowMs, row.id)
         .run();
 
-      const targetTab = row.entity_kind === "tutoringSession" ? "tutoring" : "schedule";
+      const actionToken = await signPushActionToken(
+        {
+          u: user.id,
+          k: "task_pre",
+          r: row.id,
+          d: row.date_key,
+          exp: nowMs + PUSH_ACTION_TOKEN_TTL_MS,
+        },
+        actionSecret,
+      );
       pushesSent += await dispatchPushToUserDevices(
         db,
         vapid,
         activeSubs,
         {
-          title: `Nhắc lại (${row.start_time_hm}) · ${vn.timeHm}`,
-          body: `${row.title} — Bấm Okie để chạy đếm ngầm ${row.duration_min}p hoặc Hoãn để bỏ qua.`,
-          targetPath: `/?tab=${targetTab}&prompt=task&rid=${encodeURIComponent(row.id)}`,
+          title: `${row.start_time_hm} · ${row.title}`,
+          body: `Nhắc lại · ${row.duration_min}p`,
+          targetPath: `/?quickAction=${encodeURIComponent(actionToken)}`,
           kind:
             row.entity_kind === "course"
               ? "class_reminder"
@@ -1185,6 +1261,7 @@ export async function runScheduledCronTick(
           taskTitle: row.title,
           startTimeHm: row.start_time_hm,
           durationMin: row.duration_min,
+          actionToken,
           actions: TASK_PRE_PUSH_ACTIONS,
           eventId: `snooze:${row.id}:${row.snooze_count}:${nowMs}`,
         },
@@ -1207,20 +1284,30 @@ export async function runScheduledCronTick(
         if (remainingMl > 0) {
           const dedupeKey = `water:${user.id}:${vn.dateKey}:${vn.timeHm}`;
           if (await claimDeliveryDedupe(db, dedupeKey, user.id, "health_hydration", nowMs)) {
+            const actionToken = await signPushActionToken(
+              {
+                u: user.id,
+                k: "hydration",
+                d: vn.dateKey,
+                exp: nowMs + PUSH_ACTION_TOKEN_TTL_MS,
+              },
+              actionSecret,
+            );
             pushesSent += await dispatchPushToUserDevices(
               db,
               vapid,
               activeSubs,
               {
-                title: `Nhắc uống nước · ${vn.timeHm}`,
-                body: `Đã uống ${todayWaterMl}/${waterTarget} ml — còn lại ${remainingMl} ml hôm nay. Chọn mức nước bạn vừa uống:`,
-                targetPath: "/?tab=routine&prompt=hydration",
+                title: `Uống nước · ${vn.timeHm}`,
+                body: `${todayWaterMl}/${waterTarget} ml · Còn ${remainingMl} ml`,
+                targetPath: `/?quickAction=${encodeURIComponent(actionToken)}`,
                 kind: "health_hydration",
                 tag: `water-${vn.dateKey}`,
                 dateKey: vn.dateKey,
                 promptKind: "hydration",
                 waterTargetMl: waterTarget,
                 waterCurrentMl: todayWaterMl,
+                actionToken,
                 actions: HYDRATION_PUSH_ACTIONS,
                 eventId: dedupeKey,
               },

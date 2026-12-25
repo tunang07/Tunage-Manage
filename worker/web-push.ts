@@ -44,6 +44,7 @@ export interface RichPushNotificationInput {
   readonly taskTitle?: string;
   readonly startTimeHm?: string;
   readonly durationMin?: number;
+  readonly actionToken?: string;
   readonly actions?: readonly PushNotificationActionItem[];
   readonly eventId: string;
   readonly appBadge?: number;
@@ -305,6 +306,7 @@ export function buildDeclarativePushEnvelope(
         ...(typeof input.durationMin === "number"
           ? { durationMin: input.durationMin }
           : {}),
+        ...(input.actionToken ? { actionToken: input.actionToken } : {}),
         eventId: input.eventId,
       },
     },

@@ -18,12 +18,15 @@ import {
 import { createWorkerApiApp } from "../worker/app";
 import {
   buildTaskReminderId,
+  resolvePushActionSecret,
   runScheduledCronTick,
   vnDateTimeToEpochMs,
 } from "../worker/cron-engine";
 import {
   hashPasswordSecure,
+  signPushActionToken,
   verifyPasswordSecure,
+  verifyPushActionToken,
 } from "../worker/crypto";
 import {
   computeWorkerBsaWaterTargetMl,
@@ -539,5 +542,60 @@ describe("5. Worker Security Crypto, Pure Web Crypto RFC 8291/8292 Push, Health 
     ) as { readonly notification: { readonly actions: readonly { readonly action: string }[] } };
     assert.equal(envJson.notification.actions.length, 3);
     assert.equal(envJson.notification.actions[1]?.action, "water_250");
+
+    // 4. Zero-login HMAC actionToken works WITHOUT any session cookie and enforces scope
+    const actionSecret = resolvePushActionSecret(env);
+    const waterToken = await signPushActionToken(
+      {
+        u: "admin-primary",
+        k: "hydration",
+        d: "2026-12-25",
+        exp: Date.now() + 3_600_000,
+      },
+      actionSecret,
+    );
+    const verified = await verifyPushActionToken(waterToken, actionSecret);
+    assert.equal(verified?.u, "admin-primary");
+    assert.equal(verified?.k, "hydration");
+
+    // Zero-cookie GET /api/v1/push/quick-context succeeds
+    const qcRes = await api(
+      `/api/v1/push/quick-context?token=${encodeURIComponent(waterToken)}`,
+    );
+    assert.equal(qcRes.status, 200);
+    const qcJson = (await qcRes.json()) as {
+      readonly kind: string;
+      readonly water: { readonly currentMl: number; readonly remainingMl: number };
+    };
+    assert.equal(qcJson.kind, "hydration");
+    assert.equal(qcJson.water.currentMl, 250);
+    assert.equal(qcJson.water.remainingMl, 1550);
+
+    // Zero-cookie POST /api/v1/push/action water_log succeeds (+500 -> remaining 1050)
+    const zeroLoginWaterRes = await api("/api/v1/push/action", {
+      method: "POST",
+      body: { type: "water_log", volumeMl: 500, actionToken: waterToken },
+    });
+    assert.equal(zeroLoginWaterRes.status, 200);
+    const zeroLoginWaterJson = (await zeroLoginWaterRes.json()) as {
+      readonly waterMl: number;
+      readonly remainingMl: number;
+    };
+    assert.equal(zeroLoginWaterJson.waterMl, 750);
+    assert.equal(zeroLoginWaterJson.remainingMl, 1050);
+
+    // Scope guard: hydration token CANNOT invoke task_okie (403)
+    const crossScopeRes = await api("/api/v1/push/action", {
+      method: "POST",
+      body: { type: "task_okie", reminderId, actionToken: waterToken },
+    });
+    assert.equal(crossScopeRes.status, 403);
+
+    // Invalid/tampered token is rejected (401)
+    const tamperedRes = await api("/api/v1/push/action", {
+      method: "POST",
+      body: { type: "water_log", volumeMl: 150, actionToken: `${waterToken}x` },
+    });
+    assert.equal(tamperedRes.status, 401);
   });
 });

@@ -53,6 +53,11 @@ export interface SwPushActionSyncMessage {
   readonly toastMessage?: string;
 }
 
+export interface SwPushQuickActionMessage {
+  readonly type: "TANAGE_PUSH_QUICK_ACTION";
+  readonly actionToken: string;
+}
+
 declare global {
   const __TANAGE_BUILD_ID__: string;
 

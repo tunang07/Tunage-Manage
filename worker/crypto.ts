@@ -96,6 +96,109 @@ export async function hmacSha256Hex(
   return bytesToHex(new Uint8Array(sig));
 }
 
+export interface PushActionTokenPayload {
+  readonly u: string;
+  readonly k: "hydration" | "task_pre" | "task_done";
+  readonly r?: string;
+  readonly d?: string;
+  readonly exp: number;
+}
+
+const PUSH_ACTION_TOKEN_DOMAIN = "tanage-push-action-v1:";
+
+export async function signPushActionToken(
+  payload: PushActionTokenPayload,
+  secret: string,
+): Promise<string> {
+  const safeSecret = secret.trim() || "tanage-action-fallback";
+  const payloadB64 = bytesToBase64Url(
+    textEncoder.encode(JSON.stringify(payload)),
+  );
+  const key = await globalThis.crypto.subtle.importKey(
+    "raw",
+    textEncoder.encode(safeSecret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const sigBuf = await globalThis.crypto.subtle.sign(
+    "HMAC",
+    key,
+    textEncoder.encode(`${PUSH_ACTION_TOKEN_DOMAIN}${payloadB64}`),
+  );
+  const sigB64 = bytesToBase64Url(new Uint8Array(sigBuf).slice(0, 24));
+  return `${payloadB64}.${sigB64}`;
+}
+
+export async function verifyPushActionToken(
+  token: string,
+  secret: string,
+  nowMs = Date.now(),
+): Promise<PushActionTokenPayload | null> {
+  if (!token || typeof token !== "string") return null;
+  const parts = token.trim().split(".");
+  if (parts.length !== 2) return null;
+  const [payloadB64, sigB64] = parts;
+  if (!payloadB64 || !sigB64 || payloadB64.length > 600 || sigB64.length > 64) {
+    return null;
+  }
+
+  const safeSecret = secret.trim() || "tanage-action-fallback";
+  try {
+    const key = await globalThis.crypto.subtle.importKey(
+      "raw",
+      textEncoder.encode(safeSecret),
+      { name: "HMAC", hash: "SHA-256" },
+      false,
+      ["sign"],
+    );
+    const expectedBuf = await globalThis.crypto.subtle.sign(
+      "HMAC",
+      key,
+      textEncoder.encode(`${PUSH_ACTION_TOKEN_DOMAIN}${payloadB64}`),
+    );
+    const expectedB64 = bytesToBase64Url(new Uint8Array(expectedBuf).slice(0, 24));
+    if (
+      sigB64.length !== expectedB64.length ||
+      !timingSafeEqualBytes(
+        textEncoder.encode(expectedB64),
+        textEncoder.encode(sigB64),
+      )
+    ) {
+      return null;
+    }
+
+    const decodedStr = new TextDecoder().decode(base64UrlToBytes(payloadB64));
+    const parsed = JSON.parse(decodedStr) as Partial<PushActionTokenPayload>;
+    if (
+      typeof parsed.u !== "string" ||
+      parsed.u.length === 0 ||
+      (parsed.k !== "hydration" &&
+        parsed.k !== "task_pre" &&
+        parsed.k !== "task_done") ||
+      typeof parsed.exp !== "number" ||
+      !Number.isFinite(parsed.exp) ||
+      parsed.exp <= nowMs
+    ) {
+      return null;
+    }
+
+    return {
+      u: parsed.u,
+      k: parsed.k,
+      ...(typeof parsed.r === "string" && parsed.r.length > 0
+        ? { r: parsed.r }
+        : {}),
+      ...(typeof parsed.d === "string" && parsed.d.length > 0
+        ? { d: parsed.d }
+        : {}),
+      exp: parsed.exp,
+    };
+  } catch {
+    return null;
+  }
+}
+
 async function applyPepperToPassword(
   password: string,
   pepper: string,

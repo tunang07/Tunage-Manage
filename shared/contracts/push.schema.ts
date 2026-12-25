@@ -130,6 +130,7 @@ export const DeclarativeWebPushNotificationDataSchema = z.object({
   taskTitle: z.string().optional(),
   startTimeHm: z.string().optional(),
   durationMin: z.number().int().optional(),
+  actionToken: z.string().optional(),
   eventId: z.string(),
 });
 

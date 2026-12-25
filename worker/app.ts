@@ -12,12 +12,14 @@ import {
   sha256Hex,
   shouldSetSecureCookie,
   verifyPasswordSecure,
+  verifyPushActionToken,
 } from "./crypto";
 import {
   buildTaskReminderId,
   getVietnamClockParts,
   mapReminderEntityKindToTable,
   notifyAdminsOfPendingRegistration,
+  resolvePushActionSecret,
   resolveVapidCredentials,
   vnDateTimeToEpochMs,
   WORKER_HYDRATION_CHECKPOINTS,
@@ -2133,13 +2135,113 @@ export function createWorkerApiApp(
     });
   });
 
+  app.get("/api/v1/push/quick-context", async (c) => {
+    const db = requireDb(c as never);
+    if (!db) {
+      return c.json(
+        { ok: false, error: { code: "SERVICE_UNAVAILABLE", message: "Cơ sở dữ liệu chưa sẵn sàng." } },
+        503,
+      );
+    }
+
+    const token = c.req.query("token")?.trim() ?? "";
+    const nowMs = Date.now();
+    const tokenPayload = await verifyPushActionToken(
+      token,
+      resolvePushActionSecret(env),
+      nowMs,
+    );
+    if (!tokenPayload) {
+      return c.json(
+        { ok: false, error: { code: "UNAUTHORIZED", message: "Liên kết đã hết hạn." } },
+        401,
+      );
+    }
+
+    const user = await db
+      .prepare("SELECT * FROM users WHERE id = ?1 AND status = 'approved' LIMIT 1")
+      .bind(tokenPayload.u)
+      .first<UserRow>();
+    if (!user) {
+      return c.json(
+        { ok: false, error: { code: "UNAUTHORIZED", message: "Tài khoản không hợp lệ." } },
+        401,
+      );
+    }
+
+    const vn = getVietnamClockParts(nowMs);
+    if (tokenPayload.k === "hydration") {
+      const targetDateKey = tokenPayload.d ?? vn.dateKey;
+      const vitalsRow = await db
+        .prepare(
+          `SELECT payload_json FROM sync_records
+           WHERE user_id = ?1 AND entity_table = 'dailyVitals'
+             AND (entity_id = ?2 OR entity_id = ?3)
+             AND deleted_at IS NULL
+           LIMIT 1`,
+        )
+        .bind(user.id, targetDateKey, `vitals:${targetDateKey}`)
+        .first<{ readonly payload_json: string }>();
+
+      let currentMl = 0;
+      let workoutDone = false;
+      if (vitalsRow?.payload_json) {
+        try {
+          const parsed = JSON.parse(vitalsRow.payload_json) as Record<string, unknown>;
+          currentMl = Number(parsed.waterMl ?? 0) || 0;
+          workoutDone = Boolean(parsed.workoutDone);
+        } catch {
+          currentMl = 0;
+        }
+      }
+      const targetMl = computeWorkerBsaWaterTargetMl(
+        user.weight_kg,
+        user.height_cm ?? 170,
+        workoutDone,
+      );
+      return c.json({
+        ok: true,
+        kind: "hydration" as const,
+        dateKey: targetDateKey,
+        water: {
+          currentMl,
+          targetMl,
+          remainingMl: Math.max(0, targetMl - currentMl),
+        },
+      });
+    }
+
+    if (!tokenPayload.r) {
+      return c.json(
+        { ok: false, error: { code: "BAD_REQUEST", message: "Thiếu thông tin nhắc lịch." } },
+        400,
+      );
+    }
+
+    const reminder = await db
+      .prepare("SELECT * FROM task_reminders WHERE id = ?1 AND user_id = ?2 LIMIT 1")
+      .bind(tokenPayload.r, user.id)
+      .first<TaskReminderRow>();
+    if (!reminder) {
+      return c.json(
+        { ok: false, error: { code: "NOT_FOUND", message: "Không tìm thấy nhắc lịch." } },
+        404,
+      );
+    }
+
+    return c.json({
+      ok: true,
+      kind: tokenPayload.k,
+      reminder: toPublicTaskReminder(reminder),
+    });
+  });
+
   app.post("/api/v1/push/action", async (c) => {
     const db = requireDb(c as never);
-    const user = c.get("user");
-    if (!db || !user || user.status !== "approved") {
+    if (!db) {
       return c.json(
-        { ok: false, error: { code: "UNAUTHORIZED", message: "Chưa đăng nhập." } },
-        401,
+        { ok: false, error: { code: "SERVICE_UNAVAILABLE", message: "Cơ sở dữ liệu chưa sẵn sàng." } },
+        503,
       );
     }
 
@@ -2149,13 +2251,73 @@ export function createWorkerApiApp(
       readonly dateKey?: string;
       readonly reminderId?: string;
       readonly extraMinutes?: number;
+      readonly actionToken?: string;
     } | null;
 
     const actionType = typeof body?.type === "string" ? body.type.trim() : "";
     const nowMs = Date.now();
     const vn = getVietnamClockParts(nowMs);
 
-    // 1. Water quick-log action (from lock-screen push button OR in-app quick card)
+    // Zero-login authentication: accept active session cookie OR valid HMAC-signed actionToken
+    let user = c.get("user");
+    let verifiedToken: Awaited<ReturnType<typeof verifyPushActionToken>> = null;
+    if (typeof body?.actionToken === "string" && body.actionToken.trim().length > 0) {
+      verifiedToken = await verifyPushActionToken(
+        body.actionToken.trim(),
+        resolvePushActionSecret(env),
+        nowMs,
+      );
+      if (verifiedToken) {
+        const tokenUser = await db
+          .prepare("SELECT * FROM users WHERE id = ?1 AND status = 'approved' LIMIT 1")
+          .bind(verifiedToken.u)
+          .first<UserRow>();
+        if (tokenUser) {
+          user = tokenUser;
+        }
+      }
+    }
+
+    if (!user || user.status !== "approved") {
+      return c.json(
+        { ok: false, error: { code: "UNAUTHORIZED", message: "Chưa xác thực." } },
+        401,
+      );
+    }
+
+    // Enforce strict scope when authenticating via signed actionToken without a session cookie
+    if (!c.get("user") && verifiedToken) {
+      if (verifiedToken.k === "hydration" && actionType !== "water_log") {
+        return c.json(
+          { ok: false, error: { code: "FORBIDDEN", message: "Token không khớp hành động." } },
+          403,
+        );
+      }
+      if (
+        verifiedToken.k === "task_pre" &&
+        actionType !== "task_okie" &&
+        actionType !== "task_snooze" &&
+        actionType !== "task_dismiss"
+      ) {
+        return c.json(
+          { ok: false, error: { code: "FORBIDDEN", message: "Token không khớp hành động." } },
+          403,
+        );
+      }
+      if (
+        verifiedToken.k === "task_done" &&
+        actionType !== "task_confirm_done" &&
+        actionType !== "task_extend" &&
+        actionType !== "task_dismiss"
+      ) {
+        return c.json(
+          { ok: false, error: { code: "FORBIDDEN", message: "Token không khớp hành động." } },
+          403,
+        );
+      }
+    }
+
+    // 1. Water quick-log action (from lock-screen push button OR zero-login / in-app card)
     if (actionType === "water_log") {
       const volumeMl =
         typeof body?.volumeMl === "number" && Number.isFinite(body.volumeMl)
@@ -2169,9 +2331,11 @@ export function createWorkerApiApp(
       }
 
       const targetDateKey =
-        typeof body?.dateKey === "string" && /^\d{4}-\d{2}-\d{2}$/.test(body.dateKey)
-          ? body.dateKey
-          : vn.dateKey;
+        verifiedToken?.d && /^\d{4}-\d{2}-\d{2}$/.test(verifiedToken.d)
+          ? verifiedToken.d
+          : typeof body?.dateKey === "string" && /^\d{4}-\d{2}-\d{2}$/.test(body.dateKey)
+            ? body.dateKey
+            : vn.dateKey;
 
       const existingRow = await db
         .prepare(
@@ -2265,7 +2429,11 @@ export function createWorkerApiApp(
 
     // 2. Task reminder lifecycle actions require reminderId owned by current user
     const reminderId =
-      typeof body?.reminderId === "string" ? body.reminderId.trim() : "";
+      verifiedToken?.r && verifiedToken.r.length > 0
+        ? verifiedToken.r
+        : typeof body?.reminderId === "string"
+          ? body.reminderId.trim()
+          : "";
     if (!reminderId) {
       return c.json(
         { ok: false, error: { code: "BAD_REQUEST", message: "Thiếu mã nhắc lịch (reminderId)." } },

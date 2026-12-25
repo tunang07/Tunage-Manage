@@ -52,6 +52,7 @@ interface DeclarativeNotificationDataLike {
   readonly taskTitle?: string;
   readonly startTimeHm?: string;
   readonly durationMin?: number;
+  readonly actionToken?: string;
   readonly eventId?: string;
 }
 
@@ -278,6 +279,7 @@ function normalizeNotificationPayload(
   readonly taskTitle?: string;
   readonly startTimeHm?: string;
   readonly durationMin?: number;
+  readonly actionToken?: string;
   readonly actions: readonly { readonly action: string; readonly title: string }[];
   readonly eventId: string;
 } {
@@ -411,6 +413,10 @@ function normalizeNotificationPayload(
     typeof notif?.data?.durationMin === "number" && Number.isFinite(notif.data.durationMin)
       ? notif.data.durationMin
       : undefined;
+  const actionToken =
+    typeof notif?.data?.actionToken === "string" && notif.data.actionToken.length > 0
+      ? notif.data.actionToken
+      : undefined;
 
   const actions = Array.isArray(notif?.actions)
     ? notif.actions
@@ -445,6 +451,7 @@ function normalizeNotificationPayload(
     taskTitle,
     startTimeHm,
     durationMin,
+    actionToken,
     actions,
     eventId,
   };
@@ -654,6 +661,7 @@ self.addEventListener("push", (rawEvent: PushEvent) => {
           ...(typeof normalized.durationMin === "number"
             ? { durationMin: normalized.durationMin }
             : {}),
+          ...(normalized.actionToken ? { actionToken: normalized.actionToken } : {}),
           eventId: normalized.eventId,
         },
       };
@@ -697,8 +705,8 @@ self.addEventListener("push", (rawEvent: PushEvent) => {
 
 // 10. Layer 6 Notification Click Handler
 // - Native OS action buttons (`water_*`, `task_okie`, `task_snooze`, `task_confirm_done`, `task_extend_15`)
-//   execute silently in the background via `/api/v1/push/action` without forcing the app open.
-// - Tapping the notification body focuses/opens the PWA to `targetPath` (triggering styled in-app cards).
+//   execute silently in the background via HMAC-signed `actionToken` (NO app open, NO login, NO extra notification).
+// - Tapping the notification body opens/focuses the zero-login 1-tap quick action view (ideal for iOS).
 self.addEventListener("notificationclick", (event: NotificationEvent) => {
   event.notification.close();
 
@@ -708,9 +716,7 @@ self.addEventListener("notificationclick", (event: NotificationEvent) => {
     readonly eventId?: unknown;
     readonly reminderId?: unknown;
     readonly dateKey?: unknown;
-    readonly taskTitle?: unknown;
-    readonly startTimeHm?: unknown;
-    readonly durationMin?: unknown;
+    readonly actionToken?: unknown;
   };
   const targetPath = extractRelativeTargetPath(rawData.targetPath);
   const targetUrl = new URL(targetPath, self.location.origin).toString();
@@ -720,23 +726,19 @@ self.addEventListener("notificationclick", (event: NotificationEvent) => {
     typeof rawData.reminderId === "string" ? rawData.reminderId : undefined;
   const dateKey =
     typeof rawData.dateKey === "string" ? rawData.dateKey : undefined;
-  const taskTitle =
-    typeof rawData.taskTitle === "string" ? rawData.taskTitle : "Công việc";
-  const startTimeHm =
-    typeof rawData.startTimeHm === "string" ? rawData.startTimeHm : "";
-  const durationMin =
-    typeof rawData.durationMin === "number" ? rawData.durationMin : 60;
+  const actionToken =
+    typeof rawData.actionToken === "string" && rawData.actionToken.length > 0
+      ? rawData.actionToken
+      : undefined;
 
   async function notifyOpenWindows(msg: {
     readonly needsPull?: boolean;
     readonly refreshReminders?: boolean;
-    readonly toastMessage?: string;
-  }): Promise<boolean> {
+  }): Promise<void> {
     const clientsList = await self.clients.matchAll({
       type: "window",
       includeUncontrolled: true,
     });
-    let hasVisibleClient = false;
     for (const client of clientsList) {
       try {
         if (new URL(client.url).origin === self.location.origin) {
@@ -744,42 +746,16 @@ self.addEventListener("notificationclick", (event: NotificationEvent) => {
             type: "TANAGE_PUSH_ACTION_SYNC",
             ...msg,
           });
-          if (client.visibilityState === "visible") {
-            hasVisibleClient = true;
-          }
         }
       } catch {
         // Non-critical
       }
     }
-    return hasVisibleClient;
-  }
-
-  async function showSilentAckIfBackground(
-    hasVisibleClient: boolean,
-    title: string,
-    body: string,
-    tag: string,
-  ): Promise<void> {
-    if (hasVisibleClient) return;
-    try {
-      await self.registration.showNotification(title, {
-        body,
-        lang: "vi-VN",
-        icon: `${self.location.origin}/pwa-192x192.png`,
-        badge: `${self.location.origin}/pwa-monochrome-badge.png`,
-        tag,
-        silent: true,
-        data: { targetPath },
-      });
-    } catch {
-      // Non-critical ack notification failure
-    }
   }
 
   event.waitUntil(
     (async () => {
-      // Background interactive action button handlers (Android Chrome / Desktop)
+      // Zero-login silent background action handlers (Android Chrome / Desktop)
       if (action.startsWith("water_")) {
         const vol = Number.parseInt(action.slice("water_".length), 10);
         if (Number.isFinite(vol) && vol >= 30 && vol <= 2000) {
@@ -792,95 +768,36 @@ self.addEventListener("notificationclick", (event: NotificationEvent) => {
                 type: "water_log",
                 volumeMl: vol,
                 ...(dateKey ? { dateKey } : {}),
+                ...(actionToken ? { actionToken } : {}),
               }),
             });
-            const data = (await res.json().catch(() => null)) as {
-              readonly ok?: boolean;
-              readonly waterMl?: number;
-              readonly targetMl?: number;
-              readonly remainingMl?: number;
-            } | null;
-
-            if (res.ok && data?.ok) {
-              const rem = Math.max(0, Number(data.remainingMl ?? 0));
-              const summary =
-                rem > 0
-                  ? `Đã cộng +${vol} ml · Còn lại ${rem} ml hôm nay.`
-                  : `Đã cộng +${vol} ml · Hoàn thành mục tiêu nước hôm nay!`;
-              const hasVisible = await notifyOpenWindows({
+            if (res.ok) {
+              await notifyOpenWindows({
                 needsPull: true,
                 refreshReminders: true,
-                toastMessage: `💧 ${summary}`,
               });
-              await showSilentAckIfBackground(
-                hasVisible,
-                "💧 Đã ghi lượng nước uống",
-                summary,
-                `water-ack-${dateKey ?? "today"}`,
-              );
               return;
             }
           } catch {
-            // Fall through to opening app if network/auth failed
+            // Fall through to opening zero-login quick view on network error
           }
         }
       }
 
-      if (action === "task_okie" && reminderId) {
+      if (action === "task_okie" && (reminderId || actionToken)) {
         try {
           const res = await fetch("/api/v1/push/action", {
             method: "POST",
             credentials: "include",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ type: "task_okie", reminderId }),
+            body: JSON.stringify({
+              type: "task_okie",
+              ...(reminderId ? { reminderId } : {}),
+              ...(actionToken ? { actionToken } : {}),
+            }),
           });
           if (res.ok) {
-            const summary = startTimeHm
-              ? `Sẽ tự chạy đếm ngầm ${durationMin}p từ ${startTimeHm} cho "${taskTitle}".`
-              : `Đã bật đếm ngầm ${durationMin}p cho "${taskTitle}".`;
-            const hasVisible = await notifyOpenWindows({
-              refreshReminders: true,
-              toastMessage: `🟢 Okie! ${summary}`,
-            });
-            await showSilentAckIfBackground(
-              hasVisible,
-              "🟢 Đã xác nhận lịch trình",
-              summary,
-              `task-ack-${reminderId}`,
-            );
-            return;
-          }
-        } catch {
-          // Fall through to opening app
-        }
-      }
-
-      if (action === "task_snooze" && reminderId) {
-        try {
-          const res = await fetch("/api/v1/push/action", {
-            method: "POST",
-            credentials: "include",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ type: "task_snooze", reminderId }),
-          });
-          const data = (await res.json().catch(() => null)) as {
-            readonly ok?: boolean;
-            readonly dismissed?: boolean;
-          } | null;
-          if (res.ok && data?.ok) {
-            const summary = data.dismissed
-              ? `Đã bỏ qua đếm ngầm cho "${taskTitle}" hôm nay.`
-              : `Đã hoãn "${taskTitle}" — sẽ nhắc lại sau 10 phút.`;
-            const hasVisible = await notifyOpenWindows({
-              refreshReminders: true,
-              toastMessage: `🔴 ${summary}`,
-            });
-            await showSilentAckIfBackground(
-              hasVisible,
-              "🔴 Đã hoãn nhắc lịch",
-              summary,
-              `task-snooze-${reminderId}`,
-            );
+            await notifyOpenWindows({ refreshReminders: true });
             return;
           }
         } catch {
@@ -888,27 +805,44 @@ self.addEventListener("notificationclick", (event: NotificationEvent) => {
         }
       }
 
-      if (action === "task_confirm_done" && reminderId) {
+      if (action === "task_snooze" && (reminderId || actionToken)) {
         try {
           const res = await fetch("/api/v1/push/action", {
             method: "POST",
             credentials: "include",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ type: "task_confirm_done", reminderId }),
+            body: JSON.stringify({
+              type: "task_snooze",
+              ...(reminderId ? { reminderId } : {}),
+              ...(actionToken ? { actionToken } : {}),
+            }),
           });
           if (res.ok) {
-            const summary = `Đã hoàn thành & gạch ngang "${taskTitle}" trong Tanage.`;
-            const hasVisible = await notifyOpenWindows({
+            await notifyOpenWindows({ refreshReminders: true });
+            return;
+          }
+        } catch {
+          // Fall through
+        }
+      }
+
+      if (action === "task_confirm_done" && (reminderId || actionToken)) {
+        try {
+          const res = await fetch("/api/v1/push/action", {
+            method: "POST",
+            credentials: "include",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              type: "task_confirm_done",
+              ...(reminderId ? { reminderId } : {}),
+              ...(actionToken ? { actionToken } : {}),
+            }),
+          });
+          if (res.ok) {
+            await notifyOpenWindows({
               needsPull: true,
               refreshReminders: true,
-              toastMessage: `✅ ${summary}`,
             });
-            await showSilentAckIfBackground(
-              hasVisible,
-              "✅ Đã gạch ngang công việc",
-              summary,
-              `task-done-ack-${reminderId}`,
-            );
             return;
           }
         } catch {
@@ -916,7 +850,7 @@ self.addEventListener("notificationclick", (event: NotificationEvent) => {
         }
       }
 
-      if (action === "task_extend_15" && reminderId) {
+      if (action === "task_extend_15" && (reminderId || actionToken)) {
         try {
           const res = await fetch("/api/v1/push/action", {
             method: "POST",
@@ -924,22 +858,13 @@ self.addEventListener("notificationclick", (event: NotificationEvent) => {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               type: "task_extend",
-              reminderId,
               extraMinutes: 15,
+              ...(reminderId ? { reminderId } : {}),
+              ...(actionToken ? { actionToken } : {}),
             }),
           });
           if (res.ok) {
-            const summary = `Đã kéo dài đếm ngầm thêm 15 phút cho "${taskTitle}".`;
-            const hasVisible = await notifyOpenWindows({
-              refreshReminders: true,
-              toastMessage: `⏳ ${summary}`,
-            });
-            await showSilentAckIfBackground(
-              hasVisible,
-              "⏳ Gia hạn thêm 15 phút",
-              summary,
-              `task-ext-${reminderId}`,
-            );
+            await notifyOpenWindows({ refreshReminders: true });
             return;
           }
         } catch {
@@ -969,12 +894,19 @@ self.addEventListener("notificationclick", (event: NotificationEvent) => {
       });
 
       if (sameOriginClient) {
-        sameOriginClient.postMessage({
-          type: "TANAGE_PUSH_NAVIGATE",
-          targetPath,
-          targetUrl,
-          eventId,
-        });
+        if (actionToken) {
+          sameOriginClient.postMessage({
+            type: "TANAGE_PUSH_QUICK_ACTION",
+            actionToken,
+          });
+        } else {
+          sameOriginClient.postMessage({
+            type: "TANAGE_PUSH_NAVIGATE",
+            targetPath,
+            targetUrl,
+            eventId,
+          });
+        }
         if (typeof sameOriginClient.focus === "function") {
           await sameOriginClient.focus().catch(() => undefined);
         }

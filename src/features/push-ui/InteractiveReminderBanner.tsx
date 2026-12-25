@@ -319,23 +319,13 @@ export function InteractiveReminderBanner({
 
       if (actionType === "task_okie") {
         haptics.success();
-        toast.success(
-          `Okie! Hệ thống sẽ tự đếm ngầm ${reminder.durationMin}p từ ${reminder.startTimeHm}.`,
-        );
       } else if (actionType === "task_snooze") {
         haptics.tick();
-        toast.info(
-          data.dismissed
-            ? `Đã bỏ qua đếm ngầm cho "${reminder.title}" hôm nay.`
-            : `Đã hoãn "${reminder.title}" — sẽ nhắc lại sau 10 phút.`,
-        );
       } else if (actionType === "task_confirm_done") {
         haptics.success();
-        toast.success(`Đã hoàn thành & gạch ngang "${reminder.title}"!`);
         void foregroundSyncEngine.flushOutbox("sse-push");
       } else if (actionType === "task_extend") {
         haptics.tick();
-        toast.info(`Đã kéo dài đếm ngầm thêm 15 phút cho "${reminder.title}".`);
       }
 
       await fetchPending();
@@ -379,15 +369,12 @@ export function InteractiveReminderBanner({
                 <p className="mt-1.5 text-[14px] leading-snug font-extrabold text-text-main">
                   {item.title}
                 </p>
-                <p className="mt-0.5 text-[12px] text-text-muted">
-                  Xác nhận đã kết thúc để tự động gạch ngang công việc này trong app.
-                </p>
               </div>
               <button
                 type="button"
                 disabled={isBusy}
                 onClick={() => void handleTaskAction(item, "task_dismiss")}
-                aria-label="Đóng thông báo hoàn thành"
+                aria-label="Đóng"
                 className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-text-muted hover:text-text-main"
               >
                 <X className="h-4 w-4" />
@@ -406,7 +393,7 @@ export function InteractiveReminderBanner({
                 ) : (
                   <Check className="h-4 w-4" />
                 )}
-                <span>Xác nhận xong</span>
+                <span>Xong</span>
               </button>
               <button
                 type="button"
@@ -415,7 +402,7 @@ export function InteractiveReminderBanner({
                 className="tanage-chrome flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl bg-alert-coral px-3 text-[13px] font-extrabold text-white shadow-xs active:scale-96 disabled:opacity-60"
               >
                 <Clock3 className="h-4 w-4" />
-                <span>Thêm 15 phút</span>
+                <span>+15p</span>
               </button>
             </div>
           </section>
@@ -444,9 +431,6 @@ export function InteractiveReminderBanner({
                 <p className="mt-1.5 text-[14px] leading-snug font-extrabold text-text-main">
                   {item.title}
                 </p>
-                <p className="mt-0.5 text-[12px] text-text-muted">
-                  Bấm <strong>Okie</strong> để xác nhận đã nhận & tự chạy đếm ngầm khi tới giờ.
-                </p>
               </div>
             </div>
 
@@ -471,7 +455,7 @@ export function InteractiveReminderBanner({
                 className="tanage-chrome flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl bg-alert-coral px-3 text-[13px] font-extrabold text-white shadow-xs active:scale-96 disabled:opacity-60"
               >
                 <Clock3 className="h-4 w-4" />
-                <span>{item.snoozeCount >= 1 ? "Hoãn (Bỏ qua)" : "Hoãn"}</span>
+                <span>Hoãn</span>
               </button>
             </div>
           </section>
@@ -486,14 +470,14 @@ export function InteractiveReminderBanner({
               <p className="flex items-center gap-1.5 text-[13px] font-extrabold text-sky-600 dark:text-sky-400">
                 <Droplets className="h-4 w-4 shrink-0" />
                 <span>
-                  Nhắc uống nước
+                  Uống nước
                   {serverWater?.activeCheckpointHm
                     ? ` · ${serverWater.activeCheckpointHm}`
                     : ""}
                 </span>
               </p>
               <p className="tanage-tabular mt-1 text-[13px] font-bold text-sky-600 dark:text-sky-300">
-                Còn cần uống: {liveRemainingMl} ml{" "}
+                Còn {liveRemainingMl} ml{" "}
                 <span className="font-medium text-text-muted">
                   ({liveWaterMl}/{effectiveTargetMl} ml)
                 </span>
